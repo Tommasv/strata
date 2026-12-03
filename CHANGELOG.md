@@ -1,0 +1,48 @@
+# Changelog
+
+## 0.1.0 – unreleased
+
+First release.
+
+### Databases and connections
+
+- MariaDB 10.11+, PostgreSQL 15+ and SQLite connections, from a YAML file or added in Settings; a MySQL server is
+  refused with a clear message.
+- SSH tunnels with a pinned host key.
+- Environments (local, staging, production) with a coloured top bar, badge and tab title.
+- Users with per-connection read or write access, administrators and a production mode.
+
+### Everyday work
+
+- Browse, filter, sort and page tables, follow foreign keys and see which rows reference a row.
+- Edit cells in place with conflict detection and undo, copy and bulk-edit selected rows, generate test rows.
+- Hash a value with bcrypt or Argon2id (as PHP `password_hash` does), MD5, SHA-1 or SHA-256 when editing or inserting a row.
+- Pick dates and times from a calendar in date, datetime, timestamp and time columns, in a cell or in the row form.
+- Row form with a control for each column type: enum choices, set checkboxes, booleans, long text, foreign key suggestions from the referenced table, column comments, a generated UUID and Save as new row; enum and boolean cells edit with a choice list.
+- Upload a file of up to 5 MB into a binary column, let the database fill in NOW(), CURRENT_DATE or CURRENT_TIME, and after saving close the form, insert another row or edit the next one.
+- Query editor with completion, history, favourites and results as a table or a chart.
+- Search a value in every table of a database.
+- Pin databases to the top of the list, make your own groups, drag databases and groups above or below others for your own order or sort the list by name, size or last opened; the layout is kept per user and connection.
+- Relation diagrams per database and per table, downloadable as SVG or PNG.
+- Create, duplicate, rename, anonymize and delete databases, import and export dumps, CSV and JSON.
+- Upload SQL dumps, CSV files and slow logs of any size in chunks that resume after a dropped connection; the import then runs on the server.
+- Structure editing: tables, columns, indexes, foreign keys, views, triggers, routines and events.
+- Server status and variables in groups, table maintenance.
+
+### Database states
+
+- Save a database before a risky change and restore it with one click, from the interface or the command line.
+- Compare a database with another one or a saved state and get the migration.
+- Applied migrations (Doctrine, Nextras, Phinx, Laravel) next to the states.
+
+### Queries
+
+- Rule-based advisor from `EXPLAIN` with index suggestions and trial indexes.
+- Live queries with N+1 detection and slow queries from the server or a slow query log.
+- Optional: ask Claude about a query with a description of its tables, relations and plan, without row contents.
+
+### Running
+
+- Docker image for amd64 and arm64 that runs as an unprivileged user, compose file with demo databases, and a
+  standalone archive that needs only Node 24 and listens on 127.0.0.1 unless told otherwise.
+- Works on desktop, tablet and phone.

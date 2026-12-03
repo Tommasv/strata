@@ -1,0 +1,32 @@
+connections:
+    - id: demo
+      label: Demo MariaDB
+      host: demo-db
+      port: 3306
+      user: root
+      password: ''
+      mode: readWrite
+      writable:
+          - shop
+          - blog
+          - 'sandbox_*'
+    - id: demo-pg
+      label: Demo PostgreSQL
+      engine: postgres
+      host: demo-pg
+      port: 5432
+      user: postgres
+      password: ''
+      mode: readWrite
+      writable:
+          - shop
+          - blog
+          - 'sandbox_*'
+    - id: demo-lite
+      label: Demo SQLite
+      engine: sqlite
+      path: /data/sqlite
+      mode: readWrite
+      writable:
+          - shop
+          - 'sandbox_*'

@@ -1,0 +1,338 @@
+import { randomUUID } from 'node:crypto'
+import { assertTypedConfirmation, assertWritable, ConfirmationRequired } from './access.js'
+import type {
+    AnonymizeColumnRule,
+    Engine,
+    Session,
+    StateSummary,
+    StateTask,
+    TableComparison,
+} from './drivers/engine.js'
+import { newSnapshotId, SnapshotError } from './drivers/mariadb/snapshots.js'
+import type { Operation, Store } from './store.js'
+
+export type ProgressState = {
+    step: string
+    table: string | null
+    done: number
+    total: number
+}
+
+export type OperationView = Operation & {
+    progress: ProgressState | null
+}
+
+export type { Session }
+
+export type SnapshotOverview = {
+    snapshots: Array<StateSummary & {
+        suggestCleanup: boolean
+    }>
+    databaseSizeBytes: number
+    totalSizeBytes: number
+    operations: OperationView[]
+}
+
+type Running = {
+    progress: ProgressState
+    cancelled: boolean
+    done: Promise<void>
+}
+
+export class NotFound extends Error {
+    readonly statusCode = 404
+}
+
+export const createSnapshotService = (store: Store, keepAutoSnapshots: () => number) => {
+    const running = new Map<string, Running>()
+    const busy = new Set<string>()
+    store.markInterrupted()
+
+    const view = (operation: Operation): OperationView => ({
+        ...operation,
+        progress: running.get(operation.id)?.progress ?? null,
+    })
+
+    const findSnapshot = async (engine: Engine, database: string, id: string): Promise<StateSummary> => {
+        const snapshot = (await engine.states.list())
+            .find((item) => item.id === id && item.sourceDatabase === database)
+
+        if (snapshot === undefined) {
+            throw new NotFound(`Saved state ${id} of ${database} does not exist`)
+        }
+
+        return snapshot
+    }
+
+    const run = (
+        engine: Engine,
+        operation: Pick<Operation, 'kind' | 'database' | 'snapshotId'>,
+        work: (id: string, state: Running) => Promise<void>,
+        undo: (id: string) => Promise<void>,
+    ): string => {
+        const key = `${engine.config.id}/${operation.database}`
+
+        if (busy.has(key)) {
+            throw new SnapshotError(`Another state operation is running on ${operation.database}`)
+        }
+
+        const id = randomUUID()
+        store.startOperation({
+            id,
+            connectionId: engine.config.id,
+            ...operation,
+        })
+        busy.add(key)
+        const state: Running = {
+            progress: {
+                step: 'starting',
+                table: null,
+                done: 0,
+                total: 0,
+            },
+            cancelled: false,
+            done: Promise.resolve(),
+        }
+        running.set(id, state)
+        state.done = (async () => {
+            try {
+                await work(id, state)
+                store.updateOperation(id, {
+                    state: 'done',
+                })
+            } catch (error) {
+                const message = (error as Error).message
+
+                try {
+                    await undo(id)
+                    store.updateOperation(id, {
+                        state: 'rolled-back',
+                        error: message,
+                    })
+                } catch (undoError) {
+                    store.updateOperation(id, {
+                        state: 'failed',
+                        error: `${message}; rollback failed: ${(undoError as Error).message}`,
+                    })
+                }
+            } finally {
+                busy.delete(key)
+                running.delete(id)
+            }
+        })()
+
+        return id
+    }
+
+    const taskFor = (id: string, state: Running): StateTask => ({
+        journal: (step, detail) => store.updateOperation(id, {
+            step,
+            detail,
+        }),
+        progress: (step, table, done, total) => {
+            state.progress = {
+                step,
+                table,
+                done,
+                total,
+            }
+        },
+        isCancelled: () => state.cancelled,
+    })
+
+    const undoSave = (engine: Engine) => async (id: string) => {
+        const storage = store.getOperation(id)?.detail.storageDatabase
+
+        if (typeof storage !== 'string') {
+            return
+        }
+
+        await engine.states.undoSave(storage)
+    }
+
+    const undoRestore = (engine: Engine, database: string) => async (id: string) => {
+        const operation = store.getOperation(id)
+
+        if (operation === null || typeof operation.detail.autoDatabase !== 'string' || operation.step === 'done') {
+            return
+        }
+
+        await engine.states.undoRestore(database, operation.detail)
+    }
+
+    const undoDuplicate = (engine: Engine) => async (id: string) => {
+        const operation = store.getOperation(id)
+        const target = operation?.detail.targetDatabase
+
+        if (typeof target !== 'string' || operation?.step === 'done') {
+            return
+        }
+
+        await engine.states.undoDuplicate(target)
+    }
+
+    const self = {
+        overview: async (engine: Engine, database: string): Promise<SnapshotOverview> => {
+            const snapshots = (await engine.states.list()).filter((item) => item.sourceDatabase === database)
+            const automatic = snapshots.filter((item) => item.kind === 'auto')
+            const stale = new Set(automatic.slice(keepAutoSnapshots()).map((item) => item.id))
+
+            return {
+                snapshots: snapshots.map((item) => ({
+                    ...item,
+                    suggestCleanup: stale.has(item.id),
+                })),
+                databaseSizeBytes: await engine.states.databaseSize(database),
+                totalSizeBytes: snapshots.reduce((sum, item) => sum + item.sizeBytes, 0),
+                operations: store.listOperations(engine.config.id, database).map(view),
+            }
+        },
+        duplicate: (engine: Engine, source: string, target: string, rules: AnonymizeColumnRule[] | null): string => {
+            assertWritable(engine.config, target)
+
+            return run(engine, {
+                kind: rules === null ? 'duplicate' : 'anonymize',
+                database: source,
+                snapshotId: null,
+            }, (id, state) => engine.states.duplicate(source, target, rules, taskFor(id, state)), undoDuplicate(engine))
+        },
+        rename: async (engine: Engine, source: string, target: string, confirmText: string | undefined):
+            Promise<void> => {
+            assertWritable(engine.config, source)
+            assertWritable(engine.config, target)
+            assertTypedConfirmation(source, confirmText, `Renaming moves every table of ${source} to ${target}`)
+            const key = `${engine.config.id}/${source}`
+
+            if (busy.has(key)) {
+                throw new SnapshotError(`Another operation is running on ${source}`)
+            }
+
+            busy.add(key)
+
+            try {
+                await engine.states.rename(source, target)
+            } finally {
+                busy.delete(key)
+            }
+        },
+        saveAndWait: async (engine: Engine, database: string, name: string): Promise<OperationView> => {
+            const result = await self.wait(self.save(engine, database, name, ''))
+
+            if (result.state !== 'done') {
+                throw new SnapshotError(`Saving the state before the import failed: ${result.error ?? result.state}`)
+            }
+
+            return result
+        },
+        save: (engine: Engine, database: string, name: string, note: string): string => {
+            assertWritable(engine.config, database)
+            const snapshotId = newSnapshotId()
+
+            return run(engine, {
+                kind: 'save',
+                database,
+                snapshotId,
+            }, (id, state) => engine.states.save({
+                database,
+                name: name.trim() === '' ? new Date().toISOString() : name.trim(),
+                note,
+                kind: 'manual',
+                id: snapshotId,
+            }, taskFor(id, state)), undoSave(engine))
+        },
+        restore: async (engine: Engine, database: string, snapshotId: string, confirmText: string | undefined):
+            Promise<string> => {
+            assertWritable(engine.config, database)
+            assertTypedConfirmation(database, confirmText, `Restoring replaces all tables of ${database}`)
+            const snapshot = await findSnapshot(engine, database, snapshotId)
+            const autoId = newSnapshotId()
+
+            return run(engine, {
+                kind: 'restore',
+                database,
+                snapshotId,
+            }, (id, state) => engine.states.restore({
+                database,
+                snapshot,
+                autoId,
+                autoName: `Before restoring "${snapshot.name}"`,
+            }, taskFor(id, state)), undoRestore(engine, database))
+        },
+        recover: async (engine: Engine, operationId: string): Promise<OperationView> => {
+            const operation = store.getOperation(operationId)
+
+            if (operation === null || operation.connectionId !== engine.config.id) {
+                throw new NotFound(`Operation ${operationId} does not exist`)
+            }
+
+            if (operation.state !== 'interrupted' && operation.state !== 'failed') {
+                throw new SnapshotError(`Operation ${operationId} does not need recovery`)
+            }
+
+            assertWritable(engine.config, operation.database)
+
+            if (operation.kind === 'save') {
+                await undoSave(engine)(operationId)
+            } else if (operation.kind === 'restore') {
+                await undoRestore(engine, operation.database)(operationId)
+            } else {
+                await undoDuplicate(engine)(operationId)
+            }
+
+            store.updateOperation(operationId, {
+                state: 'rolled-back',
+            })
+
+            return view(store.getOperation(operationId) as Operation)
+        },
+        cancel: (operationId: string): void => {
+            const state = running.get(operationId)
+
+            if (state === undefined) {
+                throw new NotFound(`Operation ${operationId} is not running`)
+            }
+
+            state.cancelled = true
+        },
+        operation: (operationId: string): OperationView => {
+            const operation = store.getOperation(operationId)
+
+            if (operation === null) {
+                throw new NotFound(`Operation ${operationId} does not exist`)
+            }
+
+            return view(operation)
+        },
+        wait: async (operationId: string): Promise<OperationView> => {
+            await running.get(operationId)?.done
+
+            return view(store.getOperation(operationId) as Operation)
+        },
+        remove: async (engine: Engine, database: string, snapshotId: string, confirmed: boolean): Promise<void> => {
+            assertWritable(engine.config, database)
+            const snapshot = await findSnapshot(engine, database, snapshotId)
+
+            if (! confirmed) {
+                throw new ConfirmationRequired(`Delete saved state "${snapshot.name}" for good?`, 'click', null)
+            }
+
+            await engine.states.drop(snapshot)
+        },
+        removeById: async (engine: Engine, snapshotId: string, confirmed: boolean): Promise<void> => {
+            const snapshot = (await engine.states.list()).find((item) => item.id === snapshotId)
+
+            if (snapshot === undefined) {
+                throw new NotFound(`Saved state ${snapshotId} does not exist`)
+            }
+
+            await self.remove(engine, snapshot.sourceDatabase, snapshotId, confirmed)
+        },
+        compare: async (engine: Engine, database: string, snapshotId: string): Promise<TableComparison[]> =>
+            engine.states.compare(await findSnapshot(engine, database, snapshotId)),
+        sessions: (engine: Engine, database: string): Promise<Session[]> => engine.states.sessions(database),
+    }
+
+    return self
+}
+
+export type SnapshotService = ReturnType<typeof createSnapshotService>

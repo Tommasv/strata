@@ -1,0 +1,236 @@
+import { format, type SqlValue } from 'mysql2'
+import type { ConnectionConfig } from '../../config.js'
+import { quoteIdentifier } from '../../sql.js'
+import type { Engine, StateDriver, StateSummary } from '../engine.js'
+import { InvalidRequestError } from '../errors.js'
+import { buildAlter, buildCreateTable } from './alter.js'
+import { mariadbMaintenance, runMaintenance, storageEngines } from './maintenance.js'
+import { listObjects, mariadbObjectKinds, runObjectPlan } from './objects.js'
+import { applyRules, newSalt, type ColumnRule } from './anonymize.js'
+import { countRows, readRows, referencingRows } from './browse.js'
+import { createClient, select, useDatabase, withConnection, type Client } from './client.js'
+import { duplicateDatabase, renameDatabase, retargetSnapshots } from './copy.js'
+import { createDatabase, listCollations } from './databases.js'
+import { changeRows, dropDatabase, dropDatabaseSql, planTables, previewRowChanges, runTablePlan } from './drop.js'
+import { advise } from './explain.js'
+import { databaseExists, describeTable, listColumns, listDatabases, listTables, relations } from './introspect.js'
+import { createMariadbLive } from './live.js'
+import { createMariadbSlowLog } from './slow.js'
+import { applyMutation, insertRows, previewMutation } from './mutate.js'
+import { diffRows } from './row-diff.js'
+import { diffSchemas } from './schema-diff.js'
+import { catalog, serverOverview } from './overview.js'
+import { serverStatus, serverVariables } from './server.js'
+import { runBatch } from './query.js'
+import { searchDatabase } from './search.js'
+import {
+    compareSnapshot,
+    discardSave,
+    dropSnapshot,
+    listSnapshots,
+    readMeta,
+    restoreSnapshot,
+    rollbackRestore,
+    saveSnapshot,
+    withSnapshotConnection,
+    type RestoreDetail,
+    type Snapshot,
+} from './snapshots.js'
+import { dumpDatabase, exportRows, importCsv, importSql } from './transfer.js'
+
+export type MariadbEngine = Engine & {
+    kind: 'mariadb'
+    client: Client
+}
+
+const alterIndexPattern = /^ALTER TABLE `((?:[^`]|``)+)` ADD INDEX `((?:[^`]|``)+)` \([^;]+\);?$/
+
+const createStates = (client: Client): StateDriver => ({
+    list: () => listSnapshots(client),
+    databaseSize: async (database) => {
+        const [size] = await select<{
+            size: string | null
+        }>(client, `
+            SELECT SUM(DATA_LENGTH + INDEX_LENGTH) AS size FROM information_schema.TABLES WHERE TABLE_SCHEMA = ?
+        `, [database])
+
+        return Number(size.size ?? 0)
+    },
+    save: (request, task) => withSnapshotConnection(client, async (connection) => {
+        await saveSnapshot(connection, request, task.journal, task.progress, task.isCancelled)
+    }),
+    undoSave: (storage) => withSnapshotConnection(client, async (connection) => {
+        const meta = await readMeta(connection, storage)
+
+        if (meta === null || ! meta.complete) {
+            await discardSave(connection, storage)
+        }
+    }),
+    restore: (request, task) => withSnapshotConnection(client, async (connection) => {
+        await restoreSnapshot(client, connection, {
+            ...request,
+            snapshot: request.snapshot as Snapshot,
+        }, task.journal, task.progress, task.isCancelled)
+    }),
+    undoRestore: (database, detail) => withSnapshotConnection(client, (connection) =>
+        rollbackRestore(connection, database, detail as RestoreDetail)),
+    drop: (snapshot) => withSnapshotConnection(client, (connection) => dropSnapshot(connection, snapshot as Snapshot)),
+    compare: (snapshot: StateSummary) => compareSnapshot(client, snapshot as Snapshot),
+    sessions: async (database) => {
+        const rows = await select<{
+            ID: string
+            USER: string
+            HOST: string
+            COMMAND: string
+            TIME: number
+            STATE: string | null
+        }>(client, `
+            SELECT ID, USER, HOST, COMMAND, TIME, STATE FROM information_schema.PROCESSLIST
+            WHERE DB = ? AND ID <> CONNECTION_ID()
+        `, [database])
+
+        return rows.filter((row) => ! client.threadIds.has(Number(row.ID))).map((row) => ({
+            id: Number(row.ID),
+            user: row.USER,
+            host: row.HOST,
+            command: row.COMMAND,
+            time: Number(row.TIME),
+            state: row.STATE,
+        }))
+    },
+    duplicate: (source, target, rules, task) => withSnapshotConnection(client, async (connection) => {
+        await duplicateDatabase(connection, {
+            source,
+            target,
+            transform: rules === null
+                ? undefined
+                : async (inner) => applyRules(inner, target, rules as ColumnRule[], await listColumns(client, source),
+                    newSalt(), (table, done, total) => task.progress('anonymizing', table, done, total)),
+        }, task.journal, task.progress, task.isCancelled)
+    }),
+    undoDuplicate: (target) => withSnapshotConnection(client, (connection) => discardSave(connection, target)),
+    rename: async (source, target) => {
+        const storages = (await listSnapshots(client)).map((item) => item.storageDatabase)
+        await withSnapshotConnection(client, async (connection) => {
+            await renameDatabase(connection, source, target)
+            await retargetSnapshots(connection, storages, source, target)
+        })
+    },
+})
+
+export const createMariadbEngine = (config: ConnectionConfig): MariadbEngine => {
+    const client = createClient(config)
+    const live = createMariadbLive(client)
+    const slowLog = createMariadbSlowLog(client)
+
+    return {
+        kind: 'mariadb',
+        label: 'MariaDB',
+        config,
+        client,
+        features: {
+            schemas: false,
+            collations: true,
+            structureEditing: true,
+            liveQueries: true,
+            schemaCompare: true,
+            rowCompare: true,
+            duplicate: true,
+            rename: true,
+            anonymize: true,
+            ignoreForeignKeys: true,
+            slowQueries: true,
+        },
+        listDatabases: () => listDatabases(client),
+        databaseExists: (database) => databaseExists(client, database),
+        listCollations: () => listCollations(client),
+        createDatabase: (name, collation) => createDatabase(client, name, collation ?? 'utf8mb4_unicode_ci'),
+        listTables: (database) => listTables(client, database),
+        listColumns: (database) => listColumns(client, database),
+        describeTable: (database, table) => describeTable(client, database, table),
+        relations: (database) => relations(client, database),
+        readRows: (database, structure, request, timeout) => readRows(client, database, structure, request, timeout),
+        countRows: (database, structure, filters, timeout) => countRows(client, database, structure, filters,
+            timeout),
+        referencingRows: (database, structure, row, timeout) => referencingRows(client, database, structure, row,
+            timeout),
+        previewMutation: (database, structure, mutation) => previewMutation(database, structure, mutation),
+        applyMutation: (database, structure, mutation) => applyMutation(client, database, structure, mutation),
+        insertRows: (database, structure, columns, rows, ignore) =>
+            insertRows(client, database, structure, columns, rows, ignore),
+        previewRowChanges: (database, structure, keys, values) => previewRowChanges(database, structure, keys, values),
+        changeRows: (database, structure, keys, values) => changeRows(client, database, structure, keys, values),
+        planTables: (database, names, action, ignoreForeignKeys) => planTables(client, database, names, action,
+            ignoreForeignKeys),
+        runTablePlan: (_database, plan) => runTablePlan(client, plan),
+        planAlter: async (database, structure, change) => buildAlter(database, structure, change),
+        runAlter: async (_database, plan) => {
+            for (const statement of plan.statements) {
+                await client.pool.query(statement)
+            }
+        },
+        planCreateTable: async (database, request) => buildCreateTable(database, request),
+        objectKinds: mariadbObjectKinds,
+        maintenanceActions: mariadbMaintenance,
+        runMaintenance: (database, structure, action) => runMaintenance(client, database, structure, action),
+        storageEngines: () => storageEngines(client),
+        listObjects: (database) => listObjects(client, database),
+        runObjectPlan: (database, plan) => runObjectPlan(client, database, plan),
+        diffSchemas: (from, to) => diffSchemas(client, from, to),
+        diffRows: (saved, current, table, limit) => diffRows(client, saved, current, table, limit),
+        dropDatabaseSql,
+        dropDatabase: (database) => dropDatabase(client, database),
+        searchDatabase: (database, term, exact, timeout) => searchDatabase(client, database, term, exact, timeout),
+        runBatch: (request, timeout, rowLimit) => runBatch(client, request, timeout, rowLimit),
+        insertStatement: (table, columns, values) => format(
+            `INSERT INTO ${quoteIdentifier(table)} (${columns.map(quoteIdentifier).join(', ')}) VALUES (?);`,
+            [values as SqlValue[]],
+        ),
+        exportRows: (database, structure, filters, rowFormat) => exportRows(client, database, structure, filters,
+            rowFormat),
+        importCsv: (database, structure, input) => importCsv(client, database, structure, input),
+        importSql: (database, input, onProgress) => importSql(client, database, input, onProgress),
+        dumpDatabase: (database, compression) => dumpDatabase(client, database, compression),
+        advise: (request, timeout, threshold) => advise(client, request, timeout, threshold),
+        tryIndex: async (database, indexSql) => {
+            const match = alterIndexPattern.exec(indexSql.trim())
+
+            if (match === null) {
+                throw new InvalidRequestError('Only an index suggested by the advisor can be tried')
+            }
+
+            await withConnection(client, async (connection) => {
+                await useDatabase(connection, database)
+                await connection.query(indexSql)
+            })
+
+            return {
+                table: match[1].replaceAll('``', '`'),
+                indexName: match[2].replaceAll('``', '`'),
+            }
+        },
+        dropIndex: async (database, table, indexName) => {
+            await withConnection(client, async (connection) => {
+                await useDatabase(connection, database)
+                await connection.query(`ALTER TABLE ${quoteIdentifier(table)} DROP INDEX ${quoteIdentifier(indexName)}`)
+            })
+        },
+        anonymize: async (database, rules) => {
+            const columns = await listColumns(client, database)
+            await withConnection(client, (connection) => applyRules(connection, database, rules as ColumnRule[],
+                columns, newSalt(), () => undefined))
+        },
+        catalog: () => catalog(client),
+        serverOverview: () => serverOverview(client),
+        serverVariables: () => serverVariables(client),
+        serverStatus: () => serverStatus(client),
+        states: createStates(client),
+        live,
+        slowLog,
+        close: async () => {
+            await live.stop().catch(() => undefined)
+            await slowLog.stop().catch(() => undefined)
+            await client.pool.end()
+        },
+    }
+}

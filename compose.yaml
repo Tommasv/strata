@@ -1,0 +1,142 @@
+name: strata
+
+services:
+    strata:
+        build:
+            context: .
+            target: runtime
+        image: strata:local
+        environment:
+            STRATA_CONNECTIONS: /etc/strata/connections.yaml
+        volumes:
+            - strata-data:/app/data
+            - demo-sqlite:/data/sqlite
+            - ${STRATA_CONNECTIONS_FILE:-./connections.demo.yaml}:/etc/strata/connections.yaml:ro
+        ports:
+            - '127.0.0.1:${STRATA_HOST_PORT:-4590}:80'
+        depends_on:
+            demo-db:
+                condition: service_healthy
+            demo-pg:
+                condition: service_healthy
+            demo-sqlite:
+                condition: service_completed_successfully
+        restart: unless-stopped
+
+    demo-sqlite:
+        image: strata:local
+        entrypoint: []
+        working_dir: /opt/strata
+        volumes:
+            - demo-sqlite:/data/sqlite
+            - ./test/fixtures/demo-sqlite.sql:/fixtures/demo-sqlite.sql:ro
+        command:
+            - node
+            - -e
+            - >-
+                const fs = require('node:fs');
+                const Database = require('better-sqlite3');
+                const path = '/data/sqlite/shop.sqlite';
+                if (! fs.existsSync(path)) {
+                const db = new Database(path);
+                db.pragma('journal_mode = WAL');
+                db.exec(fs.readFileSync('/fixtures/demo-sqlite.sql', 'utf8'));
+                db.close();
+                }
+                fs.chownSync('/data/sqlite', 1000, 1000);
+                for (const file of fs.readdirSync('/data/sqlite')) fs.chownSync('/data/sqlite/' + file, 1000, 1000);
+
+    demo-db:
+        image: mariadb:10.11.6
+        environment:
+            MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: '1'
+        command: ['--character-set-server=utf8mb4', '--collation-server=utf8mb4_unicode_ci']
+        volumes:
+            - demo-db:/var/lib/mysql
+            - ./test/fixtures/demo.sql:/docker-entrypoint-initdb.d/demo.sql:ro
+        healthcheck:
+            test: ['CMD', 'healthcheck.sh', '--connect', '--innodb_initialized']
+            interval: 5s
+            timeout: 3s
+            retries: 30
+        restart: unless-stopped
+
+    demo-pg:
+        image: postgres:17
+        environment:
+            POSTGRES_HOST_AUTH_METHOD: trust
+        command: ['postgres', '-c', 'shared_buffers=32MB', '-c', 'shared_preload_libraries=pg_stat_statements']
+        volumes:
+            - demo-pg:/var/lib/postgresql/data
+            - ./test/fixtures/demo-postgres.sql:/docker-entrypoint-initdb.d/demo-postgres.sql:ro
+        healthcheck:
+            test: ['CMD', 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres', '-d', 'blog']
+            interval: 5s
+            timeout: 3s
+            retries: 30
+        restart: unless-stopped
+
+    dev:
+        profiles: [dev]
+        build:
+            context: .
+            target: dev
+        working_dir: /app
+        volumes:
+            - .:/app
+            - /app/node_modules
+        command: ['npm', 'run', 'check']
+
+    test-db:
+        profiles: [test]
+        image: mariadb:10.11.6
+        environment:
+            MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: '1'
+        command: ['--character-set-server=utf8mb4', '--collation-server=utf8mb4_unicode_ci']
+        tmpfs:
+            - /var/lib/mysql
+        healthcheck:
+            test: ['CMD', 'healthcheck.sh', '--connect', '--innodb_initialized']
+            interval: 3s
+            timeout: 3s
+            retries: 40
+
+    test-pg:
+        profiles: [test]
+        image: postgres:17
+        environment:
+            POSTGRES_HOST_AUTH_METHOD: trust
+        command: ['postgres', '-c', 'shared_buffers=32MB', '-c', 'fsync=off', '-c',
+            'shared_preload_libraries=pg_stat_statements']
+        tmpfs:
+            - /var/lib/postgresql/data
+        healthcheck:
+            test: ['CMD', 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres']
+            interval: 3s
+            timeout: 3s
+            retries: 40
+
+    test:
+        profiles: [test]
+        build:
+            context: .
+            target: dev
+        working_dir: /app
+        environment:
+            STRATA_TEST_DB_HOST: test-db
+            STRATA_TEST_PG_HOST: test-pg
+        volumes:
+            - .:/app
+            - /app/node_modules
+        command: ['npm', 'run', 'test:integration']
+        depends_on:
+            test-db:
+                condition: service_healthy
+            test-pg:
+                condition: service_healthy
+
+volumes:
+    strata-data:
+    demo-db:
+    demo-pg:
+    demo-sqlite:

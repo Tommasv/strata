@@ -1,0 +1,25 @@
+allowedHosts:
+    - studio.example.localhost
+
+connections:
+    - id: local
+      label: Local MariaDB
+      engine: mariadb
+      host: mariadb
+      port: 3306
+      user: strata
+      passwordFile: /app/data/mariadb.password
+      mode: readOnly
+      writable: []
+      color: '#2563eb'
+    - id: local-pg
+      label: Local PostgreSQL
+      engine: postgres
+      host: postgres
+      port: 5432
+      user: strata
+      database: postgres
+      passwordFile: /app/data/postgres.password
+      mode: readOnly
+      writable: []
+      color: '#0d9488'

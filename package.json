@@ -1,0 +1,70 @@
+{
+    "name": "strata",
+    "version": "0.1.0",
+    "private": true,
+    "type": "module",
+    "license": "MIT",
+    "description": "A local database studio with one-click database states and a rule-based query advisor.",
+    "repository": {
+        "type": "git",
+        "url": "https://github.com/Tommasv/strata.git"
+    },
+    "engines": {
+        "node": ">=24"
+    },
+    "scripts": {
+        "dev": "tsx watch src/main.ts",
+        "dev:ui": "vite",
+        "build": "npm run build:server && npm run build:ui",
+        "build:server": "tsc -p tsconfig.json",
+        "build:ui": "vite build",
+        "build:standalone": "npm run build && node scripts/standalone.js",
+        "start": "node dist/server/main.js",
+        "lint": "eslint .",
+        "typecheck": "tsc -p tsconfig.test.json && vue-tsc -p ui/tsconfig.json",
+        "test": "vitest run",
+        "test:integration": "vitest run --config vitest.integration.config.ts",
+        "check": "npm run lint && npm run typecheck && npm test && npm run build"
+    },
+    "dependencies": {
+        "@anthropic-ai/sdk": "^1.16.0",
+        "@fastify/static": "^11.0.0",
+        "bcryptjs": "^3.0.3",
+        "better-sqlite3": "^13.2.0",
+        "fastify": "^5.12.8",
+        "mysql2": "^3.26.0",
+        "node-sql-parser": "^5.4.0",
+        "pg": "^8.23.1",
+        "picomatch": "^4.0.7",
+        "ssh2": "^1.17.0",
+        "yaml": "^2.9.1"
+    },
+    "devDependencies": {
+        "@codemirror/lang-sql": "^6.10.0",
+        "@codemirror/theme-one-dark": "^6.1.3",
+        "@dagrejs/dagre": "^3.1.4",
+        "@eslint/js": "^10.0.1",
+        "@fontsource-variable/inter": "^5.3.0",
+        "@stylistic/eslint-plugin": "^6.0.1",
+        "@types/better-sqlite3": "^9.6.0",
+        "@types/node": "^24.19.4",
+        "@types/pg": "^8.23.1",
+        "@types/picomatch": "^4.0.3",
+        "@types/ssh2": "^1.15.6",
+        "@vitejs/plugin-vue": "^6.1.0",
+        "@vue-flow/background": "^1.3.2",
+        "@vue-flow/core": "^1.48.2",
+        "codemirror": "^6.0.2",
+        "eslint": "^10.16.0",
+        "eslint-plugin-vue": "^10.13.0",
+        "lucide-vue-next": "^1.0.0",
+        "tsx": "^4.23.15",
+        "typescript": "^6.0.3",
+        "typescript-eslint": "^8.74.0",
+        "vite": "^8.4.0",
+        "vitest": "^5.1.2",
+        "vue": "^3.5.46",
+        "vue-router": "^5.6.0",
+        "vue-tsc": "^3.3.14"
+    }
+}

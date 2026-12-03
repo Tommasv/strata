@@ -1,0 +1,20 @@
+.DS_Store
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+/data/
+.env
+*.local.yaml
+
+# Local notes and agent tooling
+/AGENTS.md
+/CLAUDE.md
+/CONTEXT.md
+/docs/design.md
+/.agents/
+/.claude/
+/.codex/
+/.cursor/
+/.idea
+/.vscode

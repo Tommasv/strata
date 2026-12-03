@@ -1,0 +1,538 @@
+# Strata
+
+A local database studio for MariaDB, PostgreSQL and SQLite with one-click database states and a rule-based
+query advisor.
+
+Strata is a web UI you run next to your development databases. Besides the everyday work (browse, filter, edit,
+follow foreign keys, run queries, import and export) it adds two things other tools do not have:
+
+- **Database states**: save the state of one database before a risky migration and get back to it with one click.
+  Switch between saved states like between branches. It works per database on a server that other projects share,
+  without stopping the server and without touching the other databases.
+- **Query advisor**: paste a slow query and Strata explains *why* it is slow from `EXPLAIN` and the table statistics,
+  and proposes a fix as a ready statement, for example
+  ``ALTER TABLE `orders` ADD INDEX `idx_orders_status_created_at` (`status`, `created_at`);``.
+  You can try the index, compare the plan, and remove it again. No AI and no data leave your machine.
+
+Strata is meant for development databases. Locally it runs without a login; next to a deployed project it runs
+with users and roles, see [Users and production](#users-and-production).
+
+## Quick start
+
+```bash
+git clone https://github.com/Tommasv/strata.git
+cd strata
+docker compose up --build
+```
+
+Open <http://localhost:4590>. The compose file starts Strata, a demo MariaDB and a demo PostgreSQL, each with two
+databases of made-up data (`shop` with foreign keys, a view and a trigger, in PostgreSQL also a second schema `audit`
+and array, JSON and binary columns; `blog` without foreign keys), and a directory with a SQLite `shop` file. The demo
+PostgreSQL has `pg_stat_statements`, so its live queries show exact counts.
+
+To use your own server, add it in [Settings](#settings) (the gear in the top bar), or write a connections file (see
+[connections.example.yaml](connections.example.yaml)) and point the compose file at it:
+
+```bash
+STRATA_CONNECTIONS_FILE=./my-connections.local.yaml docker compose up --build strata
+```
+
+## Features
+
+| Area | What you get |
+|---|---|
+| Overview | Databases with size, rows and collation; tables with engine, rows, size and auto increment |
+| New database | Create a database with a chosen collation and optionally import an SQL dump into it in one step |
+| Database actions | Duplicate, rename (saved states move along), anonymized copy, delete with a saved state first |
+| Deleting | Select tables to empty or delete (optionally without foreign key checks) and rows to delete in one transaction |
+| Selected rows | Copy as tab-separated text, CSV, JSON or INSERT statements (⌘C copies the selection or the current cell), set one column to the same value in all of them in one transaction |
+| Test data | Insert up to 10 000 made-up rows into a table: values follow column names and types (e-mails, names, phones, addresses, dates, enums, JSON), foreign keys point to existing rows and unique columns stay unique; a sample is shown before anything is inserted |
+| Schema comparison | Compare with another database or a saved state and get the ALTER statements as a migration |
+| Live queries | Watch what the application sends to the server for 10 minutes, grouped, with N+1 detection |
+| Slow queries | Record slow queries for a while or open a slow query log, grouped by shape and sorted by total time, and check the worst ones with the advisor |
+| Structure editing | Create tables with columns and a primary key; add, change, drop and drag columns into place; indexes and foreign keys; rename, copy (with or without rows), empty or drop tables; optional state first |
+| Views and routines | List views, triggers, procedures, functions and events with their definitions; create, edit and drop them from templates, with the old definition put back when a new one fails |
+| Table operations | Change the storage engine, convert the collation, set the comment and the next AUTO_INCREMENT; CHECK, ANALYZE, OPTIMIZE and REPAIR (VACUUM and REINDEX in PostgreSQL and SQLite) |
+| Server status | Key counters (connections, queries per second, cache hit rate, temporary tables on disk, slow queries), then status values and global variables sorted into groups (connections, InnoDB, logging, replication…). By default only non-zero counters and variables changed from the default show, with where each was set |
+| Database list | Databases sharing a prefix (`shop_dev`, `shop_test`) are grouped on their own; pin databases to the top, make your own groups, drag databases and groups above or below others to set your own order (drop a database on the middle of a folder to put it in that group; everything also works from the ⋯ menu with Move up and Move down, also on a phone) or sort the list by name, size or last opened. The layout is kept per user and connection in `strata.sqlite` and follows databases renamed or deleted in Strata |
+| Jump anywhere | ⌘K / Ctrl+K palette over databases, tables and pages |
+| Smart cells | JSON viewer, long text expansion, preview of the referenced row on hover over a foreign key |
+| Server overview | Version, uptime, sizes, last change per database, stale databases, states of deleted databases |
+| Browsing | Fast paging by primary key, filters (=, ≠, contains, starts with, ranges, IN, NULL), sorting, exact count; hide, drag into order and resize columns per table, move between cells with the arrow keys |
+| Editing | Edit cells in place (double-click, Enter, Tab, NULL, undo, a date and time picker) or rows in a form with a control for each type (enum and set choices, booleans, long text, foreign key suggestions, column comments), where a text value can be hashed with bcrypt, Argon2id, MD5, SHA-1 or SHA-256 or a UUID generated, a file of up to 5 MB uploaded into a binary column, NOW(), CURRENT_DATE or CURRENT_TIME left to the database, an edited row saved as a new one and the form kept open to insert another row or edit the next one; updates only apply when the value has not changed meanwhile |
+| Foreign keys | Click a value to open the referenced row; see which rows reference the current one and how many |
+| Relations | Diagram with column-to-column arrows for the database and per table (references and referenced by), plus relations inferred from `*_id` names (dashed); download the shown diagram as SVG (plain shapes and text) or PNG |
+| Search | Find a value in every table of a database, with a row limit and a timeout per table |
+| Query editor | SQL editor with completion, multiple statements, history with search and favourites, results as a table or a bar or line chart |
+| Import and export | Database dump (gzip, zstd or plain), SQL import of any size (uploaded in chunks) with optional anonymization, CSV/JSON/SQL export of tables and results, CSV import |
+| States | Named states per database, restore with confirmation, automatic save before every restore, compare, clean-up |
+| Migrations | Doctrine, Nextras, Phinx and Laravel migration logs next to the states, with the state saved before each migration and a way back to it |
+| Advisor | `EXPLAIN` and optional measured run, thirteen rules, index suggestions as statements, trial indexes |
+| Settings | Add, test and change connections (with SSH tunnels), limits and the Claude key in the app; secrets are stored encrypted and changes apply without a restart |
+| Any screen | Works on desktop, tablet and phone: the database list becomes a drawer and dialogs become bottom sheets |
+| Ask AI | Optional: send a description of a query (its tables, relations, indexes, plan and the advisor findings, never row contents) to Claude and talk about how to make it faster, or copy the description as a prompt |
+
+Everything above works for MariaDB and PostgreSQL. [PostgreSQL](#postgresql) describes where it works
+differently. [SQLite](#sqlite) has everything except live queries and anonymized copies.
+
+### Database states
+
+A saved state is a copy of one database kept on the same server in a hidden database named `__strata_<id>`:
+
+1. Strata reads the definitions of tables, views, triggers, procedures, functions and events.
+2. It creates the tables in the state database and copies the rows with `INSERT … SELECT` while the source tables
+   are locked for writing (`LOCK TABLES … READ`), so the copy is consistent. Reads keep working.
+3. Restoring first moves the current tables into a new automatic state with one atomic `RENAME TABLE` (instant,
+   nothing is copied), then copies the saved tables back and recreates views, triggers, routines and events.
+4. The restored state stays untouched, so you can return to it again; the automatic state lets you undo the restore.
+
+Every step is written to a journal. If a restore fails, Strata rolls back to exactly the previous state; if Strata
+stops in the middle, the next start offers to roll the unfinished operation back.
+
+Each state takes as much space as the database itself. Strata shows the sizes, suggests removing automatic states
+beyond the newest five (configurable) and never deletes anything without a confirmation.
+
+Known limits: sequences are not supported yet; system-versioned tables keep only their current rows; tables in other
+databases that reference the restored one by foreign key are not touched.
+
+PostgreSQL states work differently, see [PostgreSQL](#postgresql).
+
+#### Migrations
+
+The States page also lists the migrations recorded in the database (`doctrine_migration_versions` or
+`migration_versions` of Doctrine Migrations, `migrations` of Nextras Migrations or Laravel, `phinxlog` of Phinx),
+newest first, and for each one the newest state saved before it ran, with a button to go back to it. Times without a
+time zone are read as the local time of the browser; Laravel does not record when a migration ran.
+
+#### From the command line
+
+The image contains a `strata` command that talks to the running Strata, so a migration script can save a state first:
+
+```bash
+docker exec strata strata save shop "Before migration"
+docker exec strata strata states shop
+docker exec strata strata restore shop "Before migration" --confirm shop
+docker exec strata strata databases
+```
+
+`--connection <id>` picks a connection (default: the first one). `save` waits until the state is complete and exits
+with a non-zero code when saving fails, so `strata save shop && ./migrate` only migrates with a saved state. Restoring
+needs the database name in `--confirm`.
+
+### Anonymized copies
+
+Columns are recognised by name (e-mail, phone, names in person-like tables, street, city, postcode, IP, birth date,
+password, bank account) and can be adjusted before the copy is made. Values are replaced by SQL inside the server with a
+random salt per copy: the same input gets the same fake output everywhere in the copy, NULL and empty values stay empty,
+password hashes become the hash of `password`. Triggers are recreated only after the replacement, so audit triggers do
+not fire.
+
+An SQL import (also when creating a database from a dump) can anonymize right after the statements ran: the columns
+recognised in the whole database get the same replacements, and the result lists every anonymized column. Columns that
+are not recognised stay as they are, so check the result before sharing the database.
+
+Files for an SQL or CSV import and slow query logs go to the server in 16 MB chunks, so their size is limited only by
+the free disk space of the server (it is checked before the upload starts). A chunk that fails is sent again and the
+upload continues where it stopped; the file waits in `uploads/` of the data directory and is deleted once it has been
+read, or after 24 hours. The SQL import then runs on the server on its own, so a long import does not depend on the
+browser keeping one request open.
+
+### Live queries
+
+Watching turns on the server's general query log (`log_output` gets `TABLE`) for 10 minutes and restores the previous
+settings afterwards, also when Strata stops. Queries are grouped by their shape with literals removed; a shape that ran
+10 or more times within one second is flagged as a likely N+1 problem. The connection must be `readWrite` and the user
+needs the privilege to change global variables.
+
+### Slow queries
+
+The Slow queries tab groups slow statements by their shape and sorts them by the total time they took, with count,
+average, maximum and rows read. "Check with the advisor" explains the slowest example of the top shapes and shows the
+findings next to each shape; opening a shape shows the full advisor report.
+
+- MariaDB: recording turns on the slow query log with your threshold (`log_output` gets `TABLE`) for 5–30
+  minutes and restores the previous settings afterwards, also when Strata stops. Only connections opened after the
+  start use the new threshold. The connection must be `readWrite`. If the slow log already writes to a table, it is
+  shown without recording.
+- PostgreSQL: reads `pg_stat_statements`; measuring remembers the current numbers and shows only what runs from then
+  on, nothing is changed on the server. Statements with `$n` parameters have to be filled in before the advisor can
+  explain them.
+- Log file: a MariaDB slow query log or a PostgreSQL log written with `log_min_duration_statement`, also as
+  `.gz` or `.zst`. The file is read on the fly and not stored.
+
+### Query advisor rules
+
+| Rule | Finds |
+|---|---|
+| `full-table-scan`, `full-index-scan` | A large table read completely although the query filters it |
+| `join-without-index` | Joins solved with a join buffer instead of index lookups |
+| `filesort`, `temporary-table` | Sorting or grouping without a usable index |
+| `function-on-column` | `DATE(col) = …`, `LOWER(col) = …` and similar, with a range rewrite where possible |
+| `leading-wildcard` | `LIKE '%…'` |
+| `implicit-conversion`, `join-type-mismatch` | Strings compared with numbers, joins between different types or collations |
+| `or-across-columns` | `OR` over different columns |
+| `select-star` | `SELECT *` with large columns or joins |
+| `large-offset` | `OFFSET` of 1000 and more, with a keyset pagination hint |
+| `dependent-subquery`, `not-in-subquery` | Correlated subqueries and `NOT IN (SELECT …)` |
+| `examined-vs-returned` | Measured runs that read far more rows than they return |
+| `redundant-index` | Indexes that are a prefix of another index |
+| `foreign-key-without-index` | PostgreSQL foreign keys whose columns no index starts with, when the query joins or filters on them or deletes and updates the referenced table |
+
+Index suggestions put equality columns first (ordered by known cardinality), then one range column or the sort
+columns, skip indexes that already exist and estimate the size. "Advise + measure" runs a `SELECT` inside a read-only
+transaction to report the real time and examined rows (in PostgreSQL with `EXPLAIN ANALYZE`).
+
+## PostgreSQL
+
+A connection with `engine: postgres` shows a database as database → schema → table. Tables in `public` keep their
+plain name, tables of other schemas are shown as `schema.table`, and the table list can be filtered by schema.
+
+All features work for PostgreSQL too: browsing, editing rows, structure editing, foreign key navigation and
+relations, the query editor, search, import and export, creating databases with a chosen collation, emptying and
+deleting tables, saved states with schema and row comparison, duplicating, renaming and anonymizing databases, schema
+comparison with a migration, live queries and the advisor.
+
+How it works:
+
+- Read-only batches run inside `BEGIN TRANSACTION READ ONLY` with `SET LOCAL statement_timeout`; after a write batch
+  Strata runs `DISCARD ALL` so no session settings stay behind. The editor refuses `GRANT`, `REVOKE`, `COPY`,
+  `ALTER SYSTEM`, role and tablespace statements, `SET ROLE`, `SET SESSION AUTHORIZATION` and server functions such as
+  `pg_terminate_backend`, `pg_read_file` or `set_config`.
+- Cells come back exactly as PostgreSQL prints them (`{sale,demo}` for arrays, `{"a": 1}` for `jsonb`, timestamps
+  without time zone conversion), so an edited value goes back unchanged.
+- SQL import runs `psql` with `--single-transaction` and `ON_ERROR_STOP`: a failing file changes nothing. Strata
+  checks the stream first and refuses psql meta-commands (`\!`, `\connect`, `\copy`, …) and `COPY` that reads files
+  or runs programs; `COPY … FROM stdin` data and the `\restrict` lines of current `pg_dump` versions are accepted.
+- A saved state is a copy made with `CREATE DATABASE __strata_<id> TEMPLATE <database> STRATEGY FILE_COPY`; its name,
+  note and table list are kept as JSON in the comment of that database. Restoring renames the current database to a
+  new automatic state with `ALTER DATABASE … RENAME` (instant) and creates the database again from the saved copy,
+  with its owner, comment and database settings. Duplicating uses the same template copy.
+- PostgreSQL copies, renames and drops a database only when nobody else is connected to it. Strata closes its own
+  connections first; when another application is connected, the operation stops and names it (application name,
+  user, host and process id) so you can close it and try again. Nothing is terminated.
+- The advisor reads `EXPLAIN (FORMAT JSON)`, shows every plan node and suggests indexes as
+  `CREATE INDEX "idx_…" ON "schema"."table" (…);`.
+- Structure changes run as one transaction, so a change of several column properties applies completely or not at
+  all. Columns cannot be moved (PostgreSQL has no column order change), an identity replaces auto increment and there
+  is no FULLTEXT index (add a GIN index in the query editor). Renaming a table to `other_schema.name` moves it to that
+  schema.
+- A new database is created from `template0` with the chosen ICU, libc or builtin locale.
+- Instead of ignoring foreign key checks, emptying and deleting offer `CASCADE`; the dialog lists the tables that are
+  emptied too, or the foreign keys and views that are removed with the table, before you confirm.
+- Schema comparison reads the catalog of both databases and writes the migration as one transaction (`BEGIN` …
+  `COMMIT`) with schemas, sequences, tables, columns, constraints, indexes and foreign keys. Views, functions,
+  triggers and comments are not compared.
+- PostgreSQL cannot read two databases in one query, so the row comparison of a state reads a hash of every row from
+  both databases and compares them in Strata; it works for tables with a primary key and up to 1,000,000 rows.
+- An anonymized copy is a template copy whose personal columns are then replaced in one transaction; when a rule
+  fails, the copy is removed again.
+- Live queries read `pg_stat_activity` four times a second and change nothing on the server. A query is seen while it
+  runs or while it is the last one of its connection, so very short queries between two reads are missed and the
+  counts are too low. When the `pg_stat_statements` extension is installed in the connection's database
+  (`shared_preload_libraries = 'pg_stat_statements'` and `CREATE EXTENSION pg_stat_statements`), the groups and counts
+  come from it and are exact, and a query run 10 times within a second is flagged as an N+1 suspect. Catalog queries
+  are left out.
+
+## SQLite
+
+A SQLite connection is a directory: every `*.sqlite`, `*.sqlite3`, `*.db` and `*.db3` file in it is one database,
+named after the file without the extension. Mount the directory into the container and point `path` at it:
+
+```yaml
+connections:
+    - id: files
+      label: Project files
+      engine: sqlite
+      path: /data/sqlite
+      mode: readWrite
+      writable: [app, 'test_*']
+```
+
+```yaml
+services:
+    strata:
+        volumes:
+            - ./var/db:/data/sqlite
+```
+
+- A new database is a new `<name>.sqlite` file in the directory; deleting a database deletes its file with the `-wal`
+  and `-shm` files.
+- A state is a copy of the file made with the SQLite backup API, so it is consistent even while an application writes
+  to the database. States live in `STRATA_DATA_DIR/sqlite-states/<connection>`, not next to your files. Restoring
+  saves the current file as an automatic state first and then replaces the file; an application that keeps the file
+  open sees the restored data after it reopens it.
+- Reads use a read-only connection, so a query that tries to write fails instead of changing data. There is no query
+  timeout. `ATTACH`, `DETACH`, `VACUUM INTO`, extensions and `writable_schema` are refused.
+- SQLite cannot change a column or a foreign key in place. Strata then rebuilds the table the way the SQLite
+  documentation describes (new table, copy of the rows, drop, rename, indexes and triggers again) in one transaction
+  and checks the foreign keys before it commits; if any row would break a foreign key, nothing changes. Tables with
+  `CHECK` constraints, generated columns or `WITHOUT ROWID` are changed in the query editor instead.
+- Row counts are exact (`count(*)`), sizes come from the `dbstat` table. Foreign keys are enforced on every write
+  (`PRAGMA foreign_keys = ON`).
+- A dump is a plain SQL script like `sqlite3 .dump` writes; an SQL import runs in one transaction with foreign keys
+  checked off until the end.
+- The advisor reads `EXPLAIN QUERY PLAN`: `SCAN` is a full scan, `SEARCH` an index lookup and `USE TEMP B-TREE` a sort
+  or grouping without an index. Index suggestions are `CREATE INDEX` statements.
+
+## Running without Docker
+
+`docker build --target standalone --output type=local,dest=release .` writes `release/strata-<version>.tar.gz`. It
+holds the server bundled into one file, the UI and prebuilt SQLite bindings for Linux (glibc and musl), macOS and
+Windows on x64 and arm64, so it needs only Node 24 and no `node_modules`:
+
+```bash
+tar -xzf strata-0.1.0.tar.gz
+STRATA_CONNECTIONS=./connections.yaml STRATA_DATA_DIR=./data STRATA_PORT=4590 node strata-0.1.0/server/main.mjs
+```
+
+Without Docker it listens on `127.0.0.1` only; set `STRATA_LISTEN_HOST=0.0.0.0` to reach it from other machines, and
+then only with users (see [Users and production](#users-and-production)). `strata-0.1.0/strata` is the command line
+client. Dumps and SQL imports call `mariadb-dump`, `mariadb`, `pg_dump` and
+`psql`, so install the clients you need on that machine; everything else works without them. With Node and the
+dependencies installed, `npm run build:standalone` builds the same archive into `dist/standalone`.
+
+## Settings
+
+The gear in the top bar opens Settings, where you add, test, change and remove connections, set the limits below and
+the Claude API key, and turn Claude on per connection. Changes apply right away, without a restart.
+
+- Settings live in `strata.sqlite` in the data directory. Passwords, SSH keys, passphrases and the API key are
+  encrypted with `secret.key`, which Strata creates there on first use (readable only by its owner). Keep the two
+  together in backups; without `secret.key` the stored secrets cannot be read and the affected connections say so.
+- Secrets are write-only: the page shows whether one is set, never the value. Leave a password field empty to keep
+  the saved one.
+- Test connection tries the form before you save it. For an SSH tunnel without a host key it shows the fingerprint the
+  server presented and lets you trust it.
+- The connections file always wins: a limit, the `ai` section or a connection set there is shown locked, and the
+  connections file is optional when everything is set in the app.
+- With users, only those with `admin: true` see Settings. Without users everyone can change them, as everyone can
+  reach every connection.
+
+## Configuration
+
+Strata reads an optional YAML file (`STRATA_CONNECTIONS`, default `/app/data/connections.local.yaml`). Everything
+except users, `environment`, `allowedHosts` and `sessionHours` can also be set in Settings:
+
+```yaml
+allowedHosts: [studio.example.localhost]
+queryTimeoutSeconds: 30
+resultRowLimit: 1000
+keepAutoSnapshots: 5
+fullScanThreshold: 1000
+
+connections:
+    - id: local
+      label: Local MariaDB
+      host: mariadb
+      port: 3306
+      user: strata
+      passwordFile: /app/data/mariadb.password
+      mode: readWrite
+      writable: [shop, 'test_*']
+    - id: pg
+      label: Local PostgreSQL
+      engine: postgres
+      host: postgres
+      port: 5432
+      user: strata
+      database: postgres
+      passwordFile: /app/data/postgres.password
+      mode: readWrite
+      writable: [shop, 'test_*']
+```
+
+- `engine` is `mariadb` (default), `postgres` (also `postgresql`) or `sqlite`. The port defaults to 3306 or 5432 and
+  the user to `root` or `postgres`. A SQLite connection has `path` (the directory with the files) instead of host,
+  port, user and password.
+- Supported servers are MariaDB 10.11 or newer (tested with 10.11, 11.4 and 11.8) and PostgreSQL 15 or newer (tested
+  with 15, 16, 17 and 18). MySQL is not supported yet: Strata relies on MariaDB features (statement timeouts,
+  `ANALYZE FORMAT=JSON`, `mariadb-dump`) and says so when a connection points at a MySQL server.
+- `database` (PostgreSQL only, default `postgres`) is the maintenance database Strata connects to for the database
+  list, creating, renaming and copying databases.
+
+- `password`, `passwordEnv` or `passwordFile` provide the password. It is never sent to the browser or logged.
+- `ssh` opens an SSH tunnel for a server that is reachable only through SSH, as databases on most hostings are:
+
+  ```yaml
+      ssh:
+          host: ssh.example.com
+          port: 22
+          user: app
+          privateKeyFile: /app/data/id_ed25519
+          passphraseEnv: STRATA_SSH_PASSPHRASE
+          hostKey: 'SHA256:GlhxZefcosC0BuNY9HEDYDsS4s5CWL1HIqh6eczEgy0'
+  ```
+
+  `host` and `port` of the connection are then the database as seen from the SSH server. Strata checks the server's
+  key against `hostKey`; without it the connection shows the fingerprint the server presented, so you can compare it
+  with `ssh-keygen -lf` on the server and add it. Dumps and imports go through the same tunnel, and the top bar shows
+  `· SSH` next to the address.
+- `mode` is `readOnly` by default. With `readWrite`, writes, imports and states are still allowed only in databases
+  that match `writable` (glob patterns). System databases and state databases are always read-only.
+- `environment` is `local` (default), `staging` or `production` and tells at a glance where you are when you
+  switch between connections: the top bar gets a green, amber or red line and a matching badge, staging and
+  production prefix the tab title, and the connection list shows the same badge.
+- `allowedHosts` adds host names (besides `localhost`, `127.0.0.1`, `[::1]` and `*.localhost`) under which the UI may
+  be opened.
+
+| Environment variable | Default | Meaning |
+|---|---|---|
+| `STRATA_ENVIRONMENT` | `local` | `local` or `production`; overrides `environment` from the connections file |
+| `STRATA_CONNECTIONS` | `/app/data/connections.local.yaml` | Connections file |
+| `STRATA_DATA_DIR` | `/app/data` | Query history, operation journal, settings, database list layouts and `secret.key`, SQLite states |
+| `STRATA_PORT` | `80` | HTTP port inside the container |
+| `STRATA_LISTEN_HOST` | `0.0.0.0` in the image, `127.0.0.1` without Docker | Address Strata listens on |
+| `STRATA_HOST_PORT` (compose) | `4590` | Port published on `127.0.0.1` by `compose.yaml` |
+
+The container starts as root only to hand the data directory (a volume or a bind mount) to the `node` user (uid 1000)
+and then runs Strata as that user. With `user:` set to another uid it skips that step, so the data directory must
+already be writable by it. Where a platform does not let a non-root user listen on port 80, set `STRATA_PORT`, for
+example to `8080`.
+
+A dedicated database user keeps Strata away from everything else:
+
+```sql
+CREATE USER 'strata'@'%' IDENTIFIED BY '…';
+GRANT SELECT, SHOW VIEW, PROCESS, EVENT, TRIGGER ON *.* TO 'strata'@'%';
+GRANT ALL PRIVILEGES ON `shop`.* TO 'strata'@'%';
+GRANT ALL PRIVILEGES ON `\_\_strata\_%`.* TO 'strata'@'%';
+```
+
+In PostgreSQL the user needs `CREATEDB` for new databases and states, must own the databases it saves, restores,
+renames or deletes, and sees which other applications are connected and what they run (live queries) with
+`pg_read_all_stats`:
+
+```sql
+CREATE ROLE strata LOGIN CREATEDB PASSWORD '…';
+GRANT pg_read_all_stats TO strata;
+ALTER DATABASE shop OWNER TO strata;
+```
+
+## Asking Claude about a query
+
+Ask AI in the query editor prepares a plain description of the query for Claude: the query, the server settings
+that matter, `CREATE TABLE` of every table it uses and of the tables one foreign key away, row counts, sizes, index
+cardinality, relations (declared and inferred from `*_id` names), the execution plan, an optional measured run and
+the advisor findings. Row contents are never part of it, and literal values in the query and the plan are replaced
+with `?` unless you tick "Include literal values". The description is shown before anything is sent.
+
+Copy as prompt works without any setting. Sending to Claude needs an API key and Claude turned on for each
+connection that may use it, either in Settings or in the connections file:
+
+```yaml
+ai:
+    apiKeyEnv: ANTHROPIC_API_KEY
+    model: claude-opus-5-5
+    effort: high
+
+connections:
+    - id: local
+      host: mariadb
+      ai: true
+```
+
+- `apiKeyEnv` or `apiKeyFile` provides the Claude API key. It is never sent to the browser or logged.
+- `model` defaults to `claude-opus-5-5` and `effort` (`low`, `medium`, `high`, `xhigh`, `max`) to `high`.
+- With current Claude models (Opus 5.5, Fable, Sonnet 5.5) requests use the API's server-side fallbacks, so an
+  overloaded model is answered by the next one in line; the answer shows which model replied.
+- `baseUrl` points to another endpoint with the same API, such as a proxy.
+
+Connections without `ai: true` only offer Copy as prompt, so client databases stay off by default.
+
+## Users and production
+
+Without users Strata has no login and every connection is open, which is right on your own machine. Add users and
+it asks everyone to sign in:
+
+```yaml
+environment: production
+allowedHosts: [db.example.com]
+sessionHours: 12
+
+users:
+    - name: tom
+      passwordHash: 'scrypt$16384$8$1$…'
+      admin: true
+      access: {'*': write}
+    - name: support
+      passwordHash: 'scrypt$16384$8$1$…'
+      access: {app: read}
+```
+
+- `strata hash-password` reads a password (hidden when typed, or from a pipe) and prints the hash for `passwordHash`.
+  Passwords themselves never go into the file.
+- `access` maps a connection id, or `*` for all of them, to `read` or `write`. A user sees only the connections in
+  the map. `read` makes the connection read-only for that user; `write` still follows the connection's `mode` and
+  `writable` list.
+- `admin: true` lets the user open Settings and change connections, limits and the Claude key.
+- `environment: production` needs at least one user and the public host name in `allowedHosts`. Strata then trusts
+  `X-Forwarded-For` from the proxy in front of it, marks the session cookie `Secure`, and shows a red production
+  marker in the top bar and on the sign-in page so it cannot be mistaken for a local one.
+- Sessions live in `strata.sqlite` in the data directory, expire after `sessionHours` without activity and after 7
+  days at the latest. Five wrong passwords for one name, or twenty from one address, block signing in for 15 minutes.
+- The command line client signs in with `STRATA_USER` and `STRATA_PASSWORD`.
+
+Strata can run next to each project as one more service of its stack, with a single connection to the project's
+database by its service name:
+
+```yaml
+services:
+    strata:
+        image: ghcr.io/tommasv/strata:latest
+        environment:
+            STRATA_CONNECTIONS: /etc/strata/connections.yaml
+        volumes:
+            - ./strata.local.yaml:/etc/strata/connections.yaml:ro
+            - strata-data:/app/data
+
+volumes:
+    strata-data:
+```
+
+Terminate HTTPS in the proxy in front of it and keep the connections file out of the repository.
+
+## Security
+
+- The compose file publishes the port on `127.0.0.1` only. Expose Strata to a network only with users and
+  `environment: production` behind HTTPS.
+- Requests with an unknown `Host` or a foreign `Origin` are rejected (protection against DNS rebinding and CSRF), and
+  every non-GET request needs the `X-Strata: 1` header.
+- Every write shows its target: the connection colour and the database name are always visible, row edits show the
+  SQL first, and writes from the editor need a confirmation. `UPDATE`/`DELETE` without `WHERE`, `DROP`, `TRUNCATE`,
+  imports and restores require typing the database name.
+- The editor refuses statements that change the server (`GRANT`, `SET GLOBAL`, `CREATE USER`, `KILL`, `ALTER SYSTEM`,
+  …) and `USE`; writes to databases outside the `writable` list are refused even when written as `other_db.table`.
+- Read-only batches run inside a read-only transaction with a statement timeout.
+- Strata makes no outgoing connections other than to the configured databases, and to the Claude API only when
+  the `ai` section is set and you send a question from a connection with `ai: true`.
+
+## Development
+
+Everything runs in Docker:
+
+```bash
+docker compose --profile dev run --rm dev                   # lint, typecheck, unit tests, build
+docker compose --profile test run --rm test                 # integration tests against MariaDB 10.11 and PostgreSQL 17
+docker compose --profile test down                          # stop the test databases
+```
+
+The integration tests create their own databases with made-up data in a throw-away MariaDB and PostgreSQL (`tmpfs`),
+and cover browsing, editing, the editor guards, search, import/export, saving, restoring, switching, failure rollback,
+crash recovery, the advisor rules, duplicating, renaming, anonymizing, schema and row comparison, live queries,
+structure changes and safe imports; for PostgreSQL also schemas, collations, `CASCADE`, migrations that make two
+schemas equal, live queries with and without `pg_stat_statements`, refused psql commands and states blocked by other
+connections.
+
+Stack: TypeScript, Node 24, Fastify, mysql2, pg, node-sql-parser, better-sqlite3; Vue 3, Vite, CodeMirror 6, Vue Flow.
+The image contains the `mariadb`, `pg_dump` and `psql` clients for dumps and imports.
+
+### Database engines
+
+Every connection gets an engine object (`src/drivers/engine.ts`) with introspection, browsing, mutations, query
+execution, import and export, the advisor and a state driver, plus a list of features the UI uses to hide what the
+engine cannot do. MariaDB lives in `src/drivers/mariadb`, PostgreSQL in `src/drivers/postgres` and SQLite in
+`src/drivers/sqlite`.
+
+## License
+
+MIT
