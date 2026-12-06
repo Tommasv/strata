@@ -71,7 +71,7 @@ STRATA_CONNECTIONS_FILE=./my-connections.local.yaml docker compose up --build st
 | Search | Find a value in every table of a database, with a row limit and a timeout per table |
 | Query editor | SQL editor with completion, multiple statements, history with search and favourites, results as a table or a bar or line chart |
 | Import and export | Database dump (gzip, zstd or plain), SQL import of any size (uploaded in chunks) with optional anonymization, CSV/JSON/SQL export of tables and results, CSV import |
-| States | Named states per database, restore with confirmation, automatic save before every restore, compare, clean-up |
+| States | Named states per database, restore with confirmation, automatic save before every restore, compare a state with the current data or with another state (tables, added, removed and changed rows), clean-up |
 | Migrations | Doctrine, Nextras, Phinx and Laravel migration logs next to the states, with the state saved before each migration and a way back to it |
 | Advisor | `EXPLAIN` and optional measured run, thirteen rules, index suggestions as statements, trial indexes |
 | Settings | Add, test and change connections (with SSH tunnels), limits and the Claude key in the app; secrets are stored encrypted and changes apply without a restart |
@@ -98,6 +98,10 @@ under a second whatever the size of the database (0.06 s for 1 GB), and the next
 background again. Until it is ready, a restore copies the rows as described above. Ready copies are kept for manual states up to 2048 MiB
 (`instantRestoreMiB`, 0 turns them off) and double the disk space those states take. Measured numbers are in
 [docs/benchmark.md](docs/benchmark.md).
+
+**Comparing states.** Compare a state with the current database or with another saved state, for example "before"
+and "after" a deployment. Strata lists every table with its rows before and after and the number of added, removed
+and changed rows, and shows the rows themselves per table. Nothing is copied: both sides are read where they are.
 
 Every step is written to a journal. If a restore fails, Strata rolls back to exactly the previous state; if Strata
 stops in the middle, the next start offers to roll the unfinished operation back.

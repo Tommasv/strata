@@ -217,9 +217,10 @@ export const createStates = (client: SqliteClient): StateDriver => ({
     drop: async (snapshot) => {
         dropStorage(client, snapshot.storageDatabase)
     },
-    compare: async (snapshot): Promise<TableComparison[]> => {
+    compare: async (snapshot, against): Promise<TableComparison[]> => {
         const saved = snapshot as State
-        const current = signatures(client, saved.sourceDatabase)
+        const other = against === null ? saved.sourceDatabase : against.storageDatabase
+        const current = against === null ? signatures(client, other) : (against as State).tables
         const names = [...new Set([...saved.tables, ...current].map((table) => table.name))].sort()
 
         return names.map((name) => {
@@ -229,7 +230,7 @@ export const createStates = (client: SqliteClient): StateDriver => ({
             return {
                 table: name,
                 savedRows: before === undefined ? null : countTable(client.read(saved.storageDatabase), name),
-                currentRows: now === undefined ? null : countTable(client.read(saved.sourceDatabase), name),
+                currentRows: now === undefined ? null : countTable(client.read(other), name),
                 schemaChanged: before === undefined || now === undefined || before.signature !== now.signature,
             }
         })

@@ -6,6 +6,8 @@ import { cell } from '../format'
 
 const props = defineProps<{
     diff: RowDiff
+    before: string
+    after: string
 }>()
 
 const emit = defineEmits<{
@@ -21,7 +23,7 @@ const keyText = (row: Record<string, unknown>) => props.diff.primaryKey.map((col
 <template>
     <div class="card row-diff">
         <div class="card-head">
-            <h3>Rows of <span class="mono">{{ diff.table }}</span> compared with the saved state</h3>
+            <h3>Rows of <span class="mono">{{ diff.table }}</span>: {{ before }} → {{ after }}</h3>
             <span class="spacer" />
             <button class="btn ghost icon-only" title="Close" @click="emit('close')"><X class="icon-sm" /></button>
         </div>
@@ -31,10 +33,10 @@ const keyText = (row: Record<string, unknown>) => props.diff.primaryKey.map((col
                     <Pencil class="icon-sm" />Changed <span class="badge warning">{{ diff.counts.changed }}</span>
                 </button>
                 <button :class="{ active: tab === 'added' }" @click="tab = 'added'">
-                    <Plus class="icon-sm" />Added since <span class="badge success">{{ diff.counts.added }}</span>
+                    <Plus class="icon-sm" />Added <span class="badge success">{{ diff.counts.added }}</span>
                 </button>
                 <button :class="{ active: tab === 'removed' }" @click="tab = 'removed'">
-                    <Minus class="icon-sm" />Removed since <span class="badge error">{{ diff.counts.removed }}</span>
+                    <Minus class="icon-sm" />Removed <span class="badge error">{{ diff.counts.removed }}</span>
                 </button>
             </div>
 

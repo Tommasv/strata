@@ -9,6 +9,7 @@ import type {
     TableComparison,
 } from './drivers/engine.js'
 import { newSnapshotId, SnapshotError } from './drivers/mariadb/snapshots.js'
+import type { RowDiff } from './drivers/types.js'
 import type { Operation, Store } from './store.js'
 
 export type ProgressState = {
@@ -394,8 +395,16 @@ export const createSnapshotService = (
 
             await self.remove(engine, snapshot.sourceDatabase, snapshotId, confirmed)
         },
-        compare: async (engine: Engine, database: string, snapshotId: string): Promise<TableComparison[]> =>
-            engine.states.compare(await findSnapshot(engine, database, snapshotId)),
+        compare: async (engine: Engine, database: string, snapshotId: string, againstId: string | null):
+            Promise<TableComparison[]> => engine.states.compare(await findSnapshot(engine, database, snapshotId),
+            againstId === null ? null : await findSnapshot(engine, database, againstId)),
+        compareRows: async (engine: Engine, database: string, snapshotId: string, againstId: string | null,
+            table: string, limit: number): Promise<RowDiff> => {
+            const snapshot = await findSnapshot(engine, database, snapshotId)
+            const against = againstId === null ? null : await findSnapshot(engine, database, againstId)
+
+            return engine.diffRows(snapshot.storageDatabase, against?.storageDatabase ?? database, table, limit)
+        },
         sessions: (engine: Engine, database: string): Promise<Session[]> => engine.states.sessions(database),
     }
 

@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import {
+    ArrowRight,
+    ChevronDown,
     CircleAlert,
     Clock,
     Database,
@@ -61,10 +63,17 @@ const name = ref('')
 const note = ref('')
 const running = ref<Operation | null>(null)
 const error = ref<string | null>(null)
+type RowCounts = RowDiff['counts']
+
 const comparison = ref<{
-    snapshot: Snapshot
+    subject: Snapshot
+    before: Snapshot
+    after: Snapshot | null
     tables: Comparison[]
+    rows: Record<string, RowCounts | 'loading' | string>
 } | null>(null)
+const compareTarget = ref('')
+let comparisonRun = 0
 let timer: ReturnType<typeof setInterval> | null = null
 
 const unfinished = computed(() => overview.value?.operations.filter((operation) => operation.state === 'interrupted'
@@ -229,6 +238,63 @@ const remove = async (snapshots: Snapshot[]) => {
 
 const rowDiff = ref<RowDiff | null>(null)
 
+const sideName = (snapshot: Snapshot | null): string => snapshot === null ? `current ${database}` : `"${snapshot.name}"`
+
+const comparisonUrl = (table: string | null, limit: number | null = null): string => {
+    const current = comparison.value as NonNullable<typeof comparison.value>
+    const path = table === null ? '' : `/${encodeURIComponent(table)}`
+    const query = new URLSearchParams()
+
+    if (current.after !== null) {
+        query.set('against', current.after.id)
+    }
+
+    if (limit !== null) {
+        query.set('limit', String(limit))
+    }
+
+    const search = query.toString()
+
+    return `${root}/snapshots/${current.before.id}/compare${path}${search === '' ? '' : `?${search}`}`
+}
+
+const comparable = (item: Comparison): boolean => featuresOf(connection).rowCompare && item.savedRows !== null
+    && item.currentRows !== null
+
+const rowCounts = (table: string): RowCounts | null => {
+    const counted = comparison.value?.rows[table]
+
+    return typeof counted === 'object' ? counted : null
+}
+
+const rowProblem = (table: string): string => {
+    const counted = comparison.value?.rows[table]
+
+    return typeof counted === 'string' && counted !== 'loading'
+        ? counted
+        : 'Rows are compared only when the table is on both sides'
+}
+
+const tableChanged = (item: Comparison): boolean => {
+    const counted = rowCounts(item.table)
+
+    return item.savedRows === null || item.currentRows === null || item.schemaChanged
+        || (counted !== null && counted.added + counted.removed + counted.changed > 0)
+}
+
+const comparisonTotals = computed(() => {
+    const counts = (comparison.value?.tables ?? []).map((item) => rowCounts(item.table))
+        .filter((item): item is RowCounts => item !== null)
+
+    return {
+        loading: Object.values(comparison.value?.rows ?? {}).includes('loading'),
+        added: counts.reduce((sum, item) => sum + item.added, 0),
+        removed: counts.reduce((sum, item) => sum + item.removed, 0),
+        changed: counts.reduce((sum, item) => sum + item.changed, 0),
+        tables: (comparison.value?.tables ?? []).filter(tableChanged).length,
+    }
+})
+
 const compareRows = async (table: string) => {
     if (comparison.value === null) {
         return
@@ -237,8 +303,7 @@ const compareRows = async (table: string) => {
     error.value = null
 
     try {
-        rowDiff.value = await get<RowDiff>(`${root}/snapshots/${comparison.value.snapshot.id}/compare/`
-            + encodeURIComponent(table))
+        rowDiff.value = await get<RowDiff>(comparisonUrl(table))
         await nextTick()
         document.querySelector('.row-diff')?.scrollIntoView({
             behavior: 'smooth',
@@ -249,12 +314,74 @@ const compareRows = async (table: string) => {
     }
 }
 
-const compare = async (snapshot: Snapshot) => {
+const loadComparison = async (subject: Snapshot, before: Snapshot, after: Snapshot | null) => {
+    const run = ++comparisonRun
     rowDiff.value = null
+    error.value = null
     comparison.value = {
-        snapshot,
-        tables: await get<Comparison[]>(`${root}/snapshots/${snapshot.id}/compare`),
+        subject,
+        before,
+        after,
+        tables: [],
+        rows: {},
     }
+
+    try {
+        const tables = await get<Comparison[]>(comparisonUrl(null))
+
+        if (run !== comparisonRun) {
+            return
+        }
+
+        comparison.value.tables = tables
+
+        for (const item of tables.filter(comparable)) {
+            comparison.value.rows[item.table] = 'loading'
+        }
+
+        for (const item of tables.filter(comparable)) {
+            try {
+                const diff = await get<RowDiff>(comparisonUrl(item.table, 0))
+
+                if (run !== comparisonRun) {
+                    return
+                }
+
+                comparison.value.rows[item.table] = diff.counts
+            } catch (failure) {
+                if (run !== comparisonRun) {
+                    return
+                }
+
+                comparison.value.rows[item.table] = (failure as Error).message
+            }
+        }
+    } catch (failure) {
+        error.value = (failure as Error).message
+    }
+}
+
+const compare = async (snapshot: Snapshot) => {
+    compareTarget.value = ''
+    await loadComparison(snapshot, snapshot, null)
+}
+
+const compareWith = async () => {
+    if (comparison.value === null) {
+        return
+    }
+
+    const subject = comparison.value.subject
+    const other = overview.value?.snapshots.find((item) => item.id === compareTarget.value)
+
+    if (other === undefined) {
+        await loadComparison(subject, subject, null)
+
+        return
+    }
+
+    const [older, newer] = other.createdAt < subject.createdAt ? [other, subject] : [subject, other]
+    await loadComparison(subject, older, newer)
 }
 
 const recover = async (operation: Operation) => {
@@ -468,7 +595,7 @@ onBeforeUnmount(() => {
                     </button>
                     <button
                         class="btn ghost icon-only"
-                        title="Compare with the current database"
+                        title="Compare with the current database or another state"
                         @click="compare(snapshot)"
                     >
                         <GitCompare class="icon-sm" />
@@ -559,57 +686,121 @@ onBeforeUnmount(() => {
             </p>
         </div>
 
-        <div v-if="comparison" class="card">
+        <div v-if="comparison" class="card comparison">
             <div class="card-head">
                 <GitCompare class="icon-sm faint" />
-                <h3>"{{ comparison.snapshot.name }}" compared with the current {{ database }}</h3>
+                <h3 class="between">
+                    <span>{{ sideName(comparison.before) }}</span>
+                    <ArrowRight class="icon-sm faint" />
+                    <span>{{ sideName(comparison.after) }}</span>
+                </h3>
                 <span class="spacer" />
+                <span class="select">
+                    <select v-model="compareTarget" aria-label="Compare with" @change="compareWith">
+                        <option value="">With the current {{ database }}</option>
+                        <optgroup label="With another saved state">
+                            <option
+                                v-for="item in overview?.snapshots.filter((state) => state.id
+                                    !== comparison?.subject.id) ?? []"
+                                :key="item.id"
+                                :value="item.id"
+                            >
+                                {{ item.name }} · {{ relativeTime(item.createdAt) }}
+                            </option>
+                        </optgroup>
+                    </select>
+                    <ChevronDown class="icon-sm chevron" />
+                </span>
                 <button
                     class="btn ghost icon-only"
                     title="Close"
-                    @click="comparison = null"
+                    @click="comparison = null; rowDiff = null"
                 >
                     <X class="icon-sm" />
                 </button>
             </div>
-            <table class="data-table">
-                <thead>
-                    <tr>
-                        <th>Table</th>
-                        <th class="num">Saved rows</th>
-                        <th class="num">Current rows</th>
-                        <th>Change</th>
-                        <th />
-                    </tr>
-                </thead>
-                <tbody>
-                    <tr v-for="item in comparison.tables" :key="item.table">
-                        <td class="mono">{{ item.table }}</td>
-                        <td class="num">{{ item.savedRows === null ? '—' : count(item.savedRows) }}</td>
-                        <td class="num">{{ item.currentRows === null ? '—' : count(item.currentRows) }}</td>
-                        <td>
-                            <span v-if="item.savedRows === null" class="badge success">added since</span>
-                            <span v-else-if="item.currentRows === null" class="badge error">dropped since</span>
-                            <span v-else-if="item.schemaChanged" class="badge warning">schema changed</span>
-                            <span v-else-if="item.savedRows !== item.currentRows" class="badge info">rows changed</span>
-                            <span v-else class="faint small">same count</span>
-                        </td>
-                        <td class="actions-cell">
-                            <button
-                                v-if="featuresOf(connection).rowCompare && item.savedRows !== null
-                                    && item.currentRows !== null"
-                                class="btn ghost"
-                                @click="compareRows(item.table)"
+            <p v-if="comparison.tables.length > 0" class="summary small">
+                <template v-if="comparisonTotals.loading">Counting changed rows…</template>
+                <template v-else-if="comparisonTotals.tables === 0">No differences.</template>
+                <template v-else>
+                    {{ comparisonTotals.tables }}
+                    {{ comparisonTotals.tables === 1 ? 'table differs' : 'tables differ' }}
+                    · <span class="added">{{ count(comparisonTotals.added) }} added</span>
+                    · <span class="removed">{{ count(comparisonTotals.removed) }} removed</span>
+                    · <span class="changed">{{ count(comparisonTotals.changed) }} changed</span> rows
+                </template>
+            </p>
+            <div class="table-scroll">
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>Table</th>
+                            <th class="num">Rows before</th>
+                            <th class="num">Rows after</th>
+                            <th class="num">Added</th>
+                            <th class="num">Removed</th>
+                            <th class="num">Changed</th>
+                            <th>Change</th>
+                            <th />
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr
+                            v-for="item in comparison.tables"
+                            :key="item.table"
+                            :class="{ same: ! tableChanged(item) && rowCounts(item.table) !== null }"
+                        >
+                            <td class="mono">{{ item.table }}</td>
+                            <td class="num">{{ item.savedRows === null ? '—' : count(item.savedRows) }}</td>
+                            <td class="num">{{ item.currentRows === null ? '—' : count(item.currentRows) }}</td>
+                            <template v-if="rowCounts(item.table)">
+                                <td class="num added">{{ count(rowCounts(item.table)?.added ?? 0) }}</td>
+                                <td class="num removed">{{ count(rowCounts(item.table)?.removed ?? 0) }}</td>
+                                <td class="num changed">{{ count(rowCounts(item.table)?.changed ?? 0) }}</td>
+                            </template>
+                            <td v-else-if="comparison.rows[item.table] === 'loading'" class="num faint" colspan="3">
+                                counting…
+                            </td>
+                            <td
+                                v-else
+                                class="num faint"
+                                colspan="3"
+                                :title="rowProblem(item.table)"
                             >
-                                Rows
-                            </button>
-                        </td>
-                    </tr>
-                </tbody>
-            </table>
+                                —
+                            </td>
+                            <td>
+                                <span v-if="item.savedRows === null" class="badge success">table added</span>
+                                <span v-else-if="item.currentRows === null" class="badge error">table dropped</span>
+                                <span v-else-if="item.schemaChanged" class="badge warning">schema changed</span>
+                                <span v-else-if="tableChanged(item)" class="badge info">rows changed</span>
+                                <span v-else-if="rowCounts(item.table)" class="faint small">same</span>
+                                <span v-else-if="item.savedRows !== item.currentRows" class="badge info">
+                                    rows changed
+                                </span>
+                            </td>
+                            <td class="actions-cell">
+                                <button
+                                    v-if="comparable(item) && (rowCounts(item.table) === null || tableChanged(item))"
+                                    class="btn ghost"
+                                    @click="compareRows(item.table)"
+                                >
+                                    Rows
+                                </button>
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
         </div>
 
-        <RowDiffPanel v-if="rowDiff" :diff="rowDiff" @close="rowDiff = null" />
+        <RowDiffPanel
+            v-if="rowDiff && comparison"
+            :diff="rowDiff"
+            :before="sideName(comparison.before)"
+            :after="sideName(comparison.after)"
+            @close="rowDiff = null"
+        />
     </div>
 </template>
 
@@ -842,6 +1033,54 @@ h2 {
         flex: 1 1 100%;
         flex-wrap: wrap;
         justify-content: flex-end;
+    }
+}
+.comparison .card-head .select select {
+    min-width: 220px;
+}
+
+.between {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+
+.summary {
+    margin: 0;
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--border);
+}
+
+.added {
+    color: var(--success-text);
+}
+
+.removed {
+    color: var(--error-text);
+}
+
+.changed {
+    color: var(--warning-text);
+}
+
+tr.same td {
+    color: var(--faint);
+}
+
+@media (max-width: 720px) {
+    .comparison .card-head {
+        flex-wrap: wrap;
+    }
+
+    .comparison .card-head .select {
+        order: 5;
+        width: 100%;
+    }
+
+    .comparison .card-head .select select {
+        min-width: 0;
+        width: 100%;
     }
 }
 </style>

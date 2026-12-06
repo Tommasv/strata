@@ -130,7 +130,7 @@ export type StateDriver = {
     prepare?: (snapshot: StateSummary, isCancelled: () => boolean) => Promise<void>
     undoRestore: (database: string, detail: Record<string, unknown>) => Promise<void>
     drop: (snapshot: StateSummary) => Promise<void>
-    compare: (snapshot: StateSummary) => Promise<TableComparison[]>
+    compare: (snapshot: StateSummary, against: StateSummary | null) => Promise<TableComparison[]>
     sessions: (database: string) => Promise<Session[]>
     duplicate: (source: string, target: string, rules: AnonymizeColumnRule[] | null, task: StateTask)
     => Promise<void>

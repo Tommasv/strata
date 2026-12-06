@@ -185,6 +185,50 @@ describe('PostgreSQL saved states', () => {
         expect(extra.statusCode).toBe(400)
     })
 
+    it('compares two saved states table by table and row by row', async () => {
+        const clean = defined((await overview()).snapshots.find((item) => item.name === 'Clean shop'))
+        const changed = await save('Changed shop')
+        const query = `?against=${changed.id}`
+        const tables = (await get(`${base}/snapshots/${clean.id}/compare${query}`)).json() as Array<{
+            table: string
+            savedRows: number | null
+            currentRows: number | null
+            schemaChanged: boolean
+        }>
+        const items = (await get(`${base}/snapshots/${clean.id}/compare/order_items${query}&limit=0`)).json()
+        const customers = (await get(`${base}/snapshots/${clean.id}/compare/customers${query}`)).json()
+        const unknown = await get(`${base}/snapshots/${clean.id}/compare?against=000000000000`)
+
+        expect(tables.find((item) => item.table === 'order_items')).toEqual({
+            table: 'order_items',
+            savedRows: 40000,
+            currentRows: 39980,
+            schemaChanged: false,
+        })
+        expect(tables.find((item) => item.table === 'extra')).toMatchObject({
+            savedRows: null,
+            currentRows: 0,
+        })
+        expect(items.counts).toEqual({
+            added: 0,
+            removed: 20,
+            changed: 0,
+        })
+        expect(items.removed).toEqual([])
+        expect(customers.counts).toEqual({
+            added: 1,
+            removed: 0,
+            changed: 1,
+        })
+        expect(unknown.statusCode).toBe(404)
+
+        const removed = await post(`${base}/snapshots/${changed.id}/delete`, {
+            confirmed: true,
+        })
+
+        expect(removed.statusCode, removed.body).toBe(200)
+    })
+
     it('restores a state and keeps the current data as an automatic state', async () => {
         const state = defined((await overview()).snapshots.find((item) => item.name === 'Clean shop'))
         const response = await post(`${base}/snapshots/${state.id}/restore`, {

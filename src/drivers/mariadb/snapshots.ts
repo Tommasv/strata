@@ -761,14 +761,23 @@ export type TableComparison = {
 
 const normalizeCreate = (sql: string): string => sql.replace(/ AUTO_INCREMENT=\d+/, '')
 
-export const compareSnapshot = async (client: Client, snapshot: Snapshot): Promise<TableComparison[]> => {
-    const current = await client.pool.getConnection().then(async (connection) => {
+export const compareSnapshot = async (
+    client: Client,
+    snapshot: Snapshot,
+    against: Snapshot | null,
+): Promise<TableComparison[]> => {
+    const other = against === null ? snapshot.sourceDatabase : against.storageDatabase
+    const readCurrent = async (): Promise<SchemaState> => {
+        const connection = await client.pool.getConnection()
+
         try {
-            return await readState(connection, snapshot.sourceDatabase)
+            return await readState(connection, other)
         } finally {
             connection.release()
         }
-    })
+    }
+
+    const current = against === null ? await readCurrent() : against
     const names = [...new Set([...snapshot.tables, ...current.tables].map((table) => table.name))].sort()
     const count = async (database: string, table: string): Promise<number> => {
         const [row] = await select<{
@@ -786,7 +795,7 @@ export const compareSnapshot = async (client: Client, snapshot: Snapshot): Promi
         result.push({
             table: name,
             savedRows: saved === undefined ? null : await count(snapshot.storageDatabase, name),
-            currentRows: now === undefined ? null : await count(snapshot.sourceDatabase, name),
+            currentRows: now === undefined ? null : await count(other, name),
             schemaChanged: saved === undefined || now === undefined
                 || normalizeCreate(saved.createSql) !== normalizeCreate(now.createSql),
         })

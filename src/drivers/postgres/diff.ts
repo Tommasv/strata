@@ -463,6 +463,10 @@ export const diffRows = async (client: PgClient, savedDatabase: string, currentD
         return await compareRows(client, savedDatabase, currentDatabase, table, limit)
     } finally {
         await client.release(savedDatabase)
+
+        if (isSnapshotDatabase(currentDatabase)) {
+            await client.release(currentDatabase)
+        }
     }
 }
 

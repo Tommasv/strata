@@ -1397,10 +1397,13 @@ export const createApp = (options: AppOptions): {
         Params: DatabaseParams & {
             id: string
         }
+        Querystring: {
+            against?: string
+        }
     }>(
         '/api/c/:connection/db/:database/snapshots/:id/compare',
         async (request) => snapshots.compare(await databaseFor(request.params), request.params.database,
-            request.params.id),
+            request.params.id, request.query.against ?? null),
     )
 
     app.get<{
@@ -1594,16 +1597,15 @@ export const createApp = (options: AppOptions): {
             id: string
             table: string
         }
-    }>('/api/c/:connection/db/:database/snapshots/:id/compare/:table', async (request) => {
-        const engine = await databaseFor(request.params)
-        const snapshot = (await engine.states.list()).find((item) => item.id === request.params.id
-            && item.sourceDatabase === request.params.database)
-
-        if (snapshot === undefined) {
-            throw new NotFound(`Saved state ${request.params.id} does not exist`)
+        Querystring: {
+            against?: string
+            limit?: string
         }
+    }>('/api/c/:connection/db/:database/snapshots/:id/compare/:table', async (request) => {
+        const limit = request.query.limit === '0' ? 0 : 100
 
-        return engine.diffRows(snapshot.storageDatabase, request.params.database, request.params.table, 100)
+        return snapshots.compareRows(await databaseFor(request.params), request.params.database, request.params.id,
+            request.query.against ?? null, request.params.table, limit)
     })
 
     app.post<{

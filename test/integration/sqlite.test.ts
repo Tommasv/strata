@@ -705,6 +705,22 @@ describe('SQLite states and transfer', () => {
         expect(rowDiff.counts.changed).toBe(1)
         expect(rowDiff.changed[0].columns).toEqual(['name'])
 
+        const after = await save('After cleanup')
+        const between = (await get(`${base}/snapshots/${state?.id}/compare?against=${after?.id}`)).json() as Array<{
+            table: string
+            currentRows: number
+        }>
+        const customersBetween = (await get(`${base}/snapshots/${state?.id}/compare/customers`
+            + `?against=${after?.id}&limit=0`)).json()
+
+        expect(between.find((item) => item.table === 'order_items')?.currentRows).toBe(0)
+        expect(customersBetween.counts).toEqual({
+            added: 0,
+            removed: 0,
+            changed: 1,
+        })
+        expect(customersBetween.changed).toEqual([])
+
         const restoring = await post(`${base}/snapshots/${state?.id}/restore`, {
             confirmText: database,
         })

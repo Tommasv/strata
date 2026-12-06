@@ -5,6 +5,8 @@
 - Instant restore for MariaDB: Strata keeps a ready copy of each manual state up to `instantRestoreMiB` (2048 MiB by
   default, 0 turns it off) and moves it in with one `RENAME TABLE`. Restoring a 1 GB database took 0.06 s instead
   of 9.4 s; the next ready copy is prepared in the background. States with a ready copy are marked "instant restore".
+- Compare two saved states with each other, not only a state with the current database: every table with rows
+  before and after and the number of added, removed and changed rows, and the rows themselves.
 - Benchmark measured on 1 GB of data instead of extrapolated from 262 MiB.
 
 ## 0.1.0 – 2026-12-06

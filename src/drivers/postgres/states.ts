@@ -335,9 +335,10 @@ export const createStates = (client: PgClient): StateDriver => ({
     drop: async (snapshot) => {
         await dropStorage(client, snapshot.storageDatabase)
     },
-    compare: async (snapshot): Promise<TableComparison[]> => {
+    compare: async (snapshot, against): Promise<TableComparison[]> => {
         const saved = snapshot as State
-        const current = await signatures(client, saved.sourceDatabase)
+        const other = against === null ? saved.sourceDatabase : against.storageDatabase
+        const current = against === null ? await signatures(client, other) : (against as State).tables
         const names = [...new Set([...saved.tables, ...current].map((table) => table.name))].sort()
         const result: TableComparison[] = []
 
@@ -348,12 +349,16 @@ export const createStates = (client: PgClient): StateDriver => ({
                 result.push({
                     table: name,
                     savedRows: before === undefined ? null : await countRows(client, saved.storageDatabase, name),
-                    currentRows: now === undefined ? null : await countRows(client, saved.sourceDatabase, name),
+                    currentRows: now === undefined ? null : await countRows(client, other, name),
                     schemaChanged: before === undefined || now === undefined || before.signature !== now.signature,
                 })
             }
         } finally {
             await client.release(saved.storageDatabase)
+
+            if (against !== null) {
+                await client.release(other)
+            }
         }
 
         return result

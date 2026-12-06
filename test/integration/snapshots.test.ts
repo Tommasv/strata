@@ -295,4 +295,51 @@ describe('saved states', () => {
         }) => item.name.startsWith('__strata_'))).toBe(false)
         expect(write.statusCode).toBe(403)
     })
+
+    it('compares two saved states table by table and row by row', async () => {
+        const after = defined((await overview()).snapshots.find((item) => item.name === 'after migration 42'))
+        const inject = (url: string) => context.app.inject({
+            method: 'GET',
+            url,
+            headers,
+        })
+        const against = `?against=${after.id}`
+        const tables = (await inject(`${base}/snapshots/${before.id}/compare${against}`)).json() as Array<{
+            table: string
+            savedRows: number | null
+            currentRows: number | null
+            schemaChanged: boolean
+        }>
+        const orders = (await inject(`${base}/snapshots/${before.id}/compare/orders${against}&limit=0`)).json()
+        const items = (await inject(`${base}/snapshots/${before.id}/compare/order_items${against}`)).json()
+        const unknown = await inject(`${base}/snapshots/${before.id}/compare?against=000000000000`)
+        const [expected] = await query<{
+            changed: number
+            removed: number
+        }>(`
+            SELECT
+                (SELECT COUNT(*) FROM ${storageDatabaseFor(before.id)}.orders b JOIN ${after.storageDatabase}.orders a
+                    USING (id) WHERE NOT (b.status <=> a.status)) AS changed,
+                (SELECT COUNT(*) FROM ${storageDatabaseFor(before.id)}.order_items WHERE order_id > 19000) AS removed
+        `)
+
+        expect(tables.find((item) => item.table === 'migration_only')).toMatchObject({
+            savedRows: null,
+            currentRows: 0,
+        })
+        expect(tables.find((item) => item.table === 'settings')).toMatchObject({
+            currentRows: null,
+        })
+        expect(tables.find((item) => item.table === 'customers')?.schemaChanged).toBe(true)
+        expect(orders.counts).toEqual({
+            added: 0,
+            removed: 0,
+            changed: Number(expected.changed),
+        })
+        expect(orders.changed).toEqual([])
+        expect(Number(expected.changed)).toBeGreaterThan(0)
+        expect(items.counts.removed).toBe(Number(expected.removed))
+        expect(items.removed.length).toBe(Math.min(100, Number(expected.removed)))
+        expect(unknown.statusCode).toBe(404)
+    })
 })

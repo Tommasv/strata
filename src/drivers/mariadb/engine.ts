@@ -78,7 +78,8 @@ const createStates = (client: Client): StateDriver => ({
     undoRestore: (database, detail) => withSnapshotConnection(client, (connection) =>
         rollbackRestore(connection, database, detail as RestoreDetail)),
     drop: (snapshot) => withSnapshotConnection(client, (connection) => dropSnapshot(connection, snapshot as Snapshot)),
-    compare: (snapshot: StateSummary) => compareSnapshot(client, snapshot as Snapshot),
+    compare: (snapshot: StateSummary, against: StateSummary | null) => compareSnapshot(client,
+        snapshot as Snapshot, against as Snapshot | null),
     sessions: async (database) => {
         const rows = await select<{
             ID: string
