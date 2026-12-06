@@ -30,6 +30,12 @@ databases of made-up data (`shop` with foreign keys, a view and a trigger, in Po
 and array, JSON and binary columns; `blog` without foreign keys), and a directory with a SQLite `shop` file. The demo
 PostgreSQL has `pg_stat_statements`, so its live queries show exact counts.
 
+Without the demo databases, run the published image (amd64 and arm64) and add your servers in Settings:
+
+```bash
+docker run -d --name strata -p 127.0.0.1:4590:80 -v strata-data:/app/data ghcr.io/tommasv/strata:0.1
+```
+
 To use your own server, add it in [Settings](#settings) (the gear in the top bar), or write a connections file (see
 [connections.example.yaml](connections.example.yaml)) and point the compose file at it:
 
@@ -478,7 +484,7 @@ database by its service name:
 ```yaml
 services:
     strata:
-        image: ghcr.io/tommasv/strata:latest
+        image: ghcr.io/tommasv/strata:0.1
         environment:
             STRATA_CONNECTIONS: /etc/strata/connections.yaml
         volumes:
