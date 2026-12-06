@@ -1,3 +1,4 @@
+import { writeFileSync } from 'node:fs'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { CliError, run, type Api } from '../../src/cli.js'
 import { createDatabase, dropDatabase, query, testApp } from './helpers.js'
@@ -61,6 +62,48 @@ describe('command line', () => {
 
         expect(restored.at(-1)).toContain('Restored')
         expect(Number(rows[0].total)).toBeGreaterThan(0)
+    })
+
+    it('measures queries before a migration and reports the ones it made worse', async () => {
+        await query(`ALTER TABLE \`${target}\`.orders ADD COLUMN legacy_note VARCHAR(20) NULL`)
+        await cli('save', target, 'Before index change')
+        const file = '/tmp/strata-it-check.sql'
+        writeFileSync(file, [
+            'SELECT id, total FROM orders WHERE created_at = \'2024-02-03 00:00:00\'',
+            'SELECT legacy_note FROM orders WHERE id = 5',
+            'SELECT value FROM settings WHERE name = \'theme\'',
+        ].join(';\n'))
+
+        const measured = await cli('check', target, '--baseline', '--queries', file)
+
+        expect(measured[0]).toBe(`Measured 3 queries of ${target}`)
+        expect(measured.join('\n')).not.toContain('fails')
+
+        await query(`DROP INDEX orders_created_at ON \`${target}\`.orders`)
+        await query(`ALTER TABLE \`${target}\`.orders DROP COLUMN legacy_note`)
+
+        const lines: string[] = []
+        const failure = await run(['check', target, '--min-ms', '0'], api, (line) => {
+            lines.push(line)
+        }).catch((error: unknown) => error as Error)
+        const output = lines.join('\n')
+        const back = /^To go back to "Before index change", saved .*: strata restore (\S+) (\S+) --confirm (\S+)$/m
+            .exec(String((failure as Error).message))
+
+        expect(failure).toBeInstanceOf(CliError)
+        expect((failure as Error).message).toMatch(new RegExp(`^2 queries of ${target} got worse\n`))
+        expect(output).toMatch(/^broken {2}.*legacy_note/m)
+        expect(output).toMatch(/^(slower|plan) .*orders: index lookup → full table scan/m)
+        expect(output).toMatch(/try: .*INDEX .*created_at/)
+        expect(output).toContain('1 unchanged')
+        expect(back?.[1]).toBe(target)
+        expect(back?.[3]).toBe(target)
+        await expect(cli('check', target, '--threshold', '1')).rejects.toThrow('above 1')
+
+        await cli('restore', target, String(back?.[2]), '--confirm', target)
+        const after = await cli('check', target)
+
+        expect(after.at(-1)).toBe(`3 queries of ${target} checked: 0 got worse, 3 unchanged`)
     })
 
     it('lists databases and rejects unknown connections and commands', async () => {

@@ -893,3 +893,55 @@ describe('SQLite advisor', () => {
         expect(checked.original.rows).toBeGreaterThan(0)
     })
 })
+
+describe('SQLite query check', () => {
+    it('measures the SELECTs from the history and finds the one that lost its index', async () => {
+        const checkBase = `/api/c/lite/db/${other}`
+
+        for (const statement of [
+            'SELECT id, total FROM orders WHERE created_at = \'2024-02-03 00:00:00\'',
+            'SELECT value FROM settings WHERE name = \'theme\'',
+            'SELECT id, total FROM orders WHERE created_at = \'2024-02-04 00:00:00\'',
+        ]) {
+            await post(`${checkBase}/query`, {
+                sql: statement,
+            })
+        }
+
+        const early = await post(`${checkBase}/query-check/compare`)
+
+        expect(early.statusCode).toBe(400)
+        expect(early.json().error).toContain('before the migration first')
+
+        const saving = await post(`${checkBase}/snapshots`, {
+            name: 'Before dropping the index',
+        })
+
+        expect((await context.snapshots.wait(saving.json().operationId)).error).toBeNull()
+        expect((await get(`${checkBase}/query-check`)).json().candidates).toHaveLength(2)
+
+        const baseline = (await post(`${checkBase}/query-check/baseline`)).json()
+
+        expect(baseline.baseline.queries).toHaveLength(2)
+        expect(baseline.stateBefore.name).toBe('Before dropping the index')
+
+        const connection = new Database(fileOf(other))
+        connection.exec('DROP INDEX orders_created_at')
+        connection.close()
+
+        const compared = (await post(`${checkBase}/query-check/compare`, {
+            minMs: 0,
+        })).json()
+        const orders = compared.report.queries.find((query: {
+            sql: string
+        }) => query.sql.includes('created_at'))
+
+        expect(compared.report.regressions).toBe(1)
+        expect(compared.stateBefore.name).toBe('Before dropping the index')
+        expect(orders.planChanges).toEqual(['orders: index lookup → full table scan'])
+        expect(orders.advice.indexSql).toContain('created_at')
+        expect((await post(`${checkBase}/query-check/compare`, {
+            threshold: 0.5,
+        })).statusCode).toBe(400)
+    })
+})

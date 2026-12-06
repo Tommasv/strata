@@ -227,4 +227,67 @@ describe('PostgreSQL advisor', () => {
         })
         await pgQuery('DROP TABLE blocked', [], database)
     })
+
+    it('checks the measured queries after a migration that drops an index and a column', async () => {
+        const check = (path: string, payload: unknown = {}) => post(`${base}/query-check/${path}`, payload)
+        await pgQuery('ALTER TABLE orders ADD COLUMN legacy_note text', [], database)
+
+        expect((await check('baseline', {
+            queries: ['SELECT id FROM orders; UPDATE orders SET total = 0'],
+        })).statusCode).toBe(400)
+
+        const baseline = await check('baseline', {
+            queries: [
+                'SELECT id, total FROM orders WHERE created_at = \'2024-02-03 00:00:00\';'
+                + 'SELECT legacy_note FROM orders WHERE id = 5;'
+                + 'SELECT value FROM settings WHERE name = \'theme\'',
+            ],
+        })
+
+        expect(baseline.statusCode, baseline.body).toBe(200)
+        expect(baseline.json().baseline.queries.map((query: {
+            error: string | null
+        }) => query.error)).toEqual([null, null, null])
+
+        await pgQuery('DROP INDEX orders_created_at', [], database)
+        await pgQuery('ALTER TABLE orders DROP COLUMN legacy_note', [], database)
+
+        const compared = await check('compare', {
+            minMs: 0,
+        })
+        const report = compared.json().report as {
+            regressions: number
+            queries: Array<{
+                sql: string
+                verdict: string
+                planChanges: string[]
+                advice: {
+                    indexSql: string | null
+                } | null
+                after: {
+                    error: string | null
+                }
+            }>
+        }
+        const bySql = (part: string) => defined(report.queries.find((query) => query.sql.includes(part)))
+
+        expect(compared.statusCode, compared.body).toBe(200)
+        expect(report.regressions).toBe(2)
+        expect(bySql('legacy_note')).toMatchObject({
+            verdict: 'broken',
+        })
+        expect(bySql('legacy_note').after.error).toContain('legacy_note')
+        expect(['slower', 'plan']).toContain(bySql('created_at').verdict)
+        expect(bySql('created_at').planChanges).toHaveLength(1)
+        expect(bySql('created_at').planChanges[0]).toMatch(/^orders: .* → full table scan$/)
+        expect(bySql('created_at').advice?.indexSql).toContain('created_at')
+        expect(bySql('settings').verdict).toBe('same')
+        expect((await context.app.inject({
+            method: 'GET',
+            url: `${base}/query-check`,
+            headers,
+        })).json().report.regressions).toBe(2)
+
+        await pgQuery('CREATE INDEX orders_created_at ON orders (created_at)', [], database)
+    })
 })

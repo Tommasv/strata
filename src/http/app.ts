@@ -57,6 +57,14 @@ import { heavyMaintenance } from '../drivers/maintenance.js'
 import { planObjectChange } from '../drivers/objects.js'
 import { generateRows } from '../generate.js'
 import { readMigrations } from '../migrations.js'
+import {
+    checkOptions,
+    collectQueries,
+    compareSets,
+    givenQueries,
+    measureSet,
+    type Baseline,
+} from '../querycheck.js'
 import { isReadStatement, splitStatements } from '../sql.js'
 import { markOpened, normalizeLayout } from '../sidebar.js'
 import { parseSlowLog } from '../slowlog.js'
@@ -1159,6 +1167,98 @@ export const createApp = (options: AppOptions): {
         async (request) => checkRewrite(await databaseFor(request.params), request.params.database,
             String(request.body.sql ?? ''), String(request.body.rewrite ?? ''), config.queryTimeoutSeconds),
     )
+
+    const stateBefore = async (engine: Engine, database: string, baseline: Baseline | null) => {
+        if (baseline === null) {
+            return null
+        }
+
+        const state = (await engine.states.list())
+            .filter((item) => item.sourceDatabase === database && item.complete && item.createdAt <= baseline.createdAt)
+            .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]
+
+        return state === undefined ? null : {
+            id: state.id,
+            name: state.name,
+            createdAt: state.createdAt,
+        }
+    }
+
+    const baselineOf = (params: DatabaseParams): Baseline | null =>
+        store.readQueryBaseline(params.connection, params.database)?.data as Baseline | undefined ?? null
+
+    app.get<{
+        Params: DatabaseParams
+    }>('/api/c/:connection/db/:database/query-check', async (request) => {
+        const engine = await databaseFor(request.params)
+        const saved = store.readQueryBaseline(request.params.connection, request.params.database)
+        const baseline = saved?.data as Baseline | undefined ?? null
+
+        return {
+            baseline,
+            report: saved?.report ?? null,
+            candidates: collectQueries(store.listHistory(request.params.connection, request.params.database, '',
+                false), engine.kind),
+            stateBefore: await stateBefore(engine, request.params.database, baseline),
+        }
+    })
+
+    app.post<{
+        Params: DatabaseParams
+        Body: {
+            queries?: string[]
+        }
+    }>('/api/c/:connection/db/:database/query-check/baseline', async (request) => {
+        const engine = await databaseFor(request.params)
+        const given = request.body?.queries
+        const queries = Array.isArray(given)
+            ? givenQueries(given.map(String))
+            : collectQueries(store.listHistory(request.params.connection, request.params.database, '', false),
+                engine.kind)
+
+        if (queries.length === 0) {
+            throw new InvalidRequestError('There is nothing to measure yet: run some SELECT queries in the query '
+                + 'editor or mark them as favourites, or give the queries to measure')
+        }
+
+        const baseline: Baseline = {
+            createdAt: new Date().toISOString(),
+            queries: (await measureSet(engine, request.params.database, queries, config.queryTimeoutSeconds,
+                config.fullScanThreshold)).map((item) => item.measurement),
+        }
+        store.writeQueryBaseline(request.params.connection, request.params.database, baseline)
+
+        return {
+            baseline,
+            stateBefore: await stateBefore(engine, request.params.database, baseline),
+        }
+    })
+
+    app.post<{
+        Params: DatabaseParams
+        Body: {
+            threshold?: number
+            minMs?: number
+        }
+    }>('/api/c/:connection/db/:database/query-check/compare', async (request) => {
+        const engine = await databaseFor(request.params)
+        const options = checkOptions(request.body?.threshold, request.body?.minMs)
+        const baseline = baselineOf(request.params)
+
+        if (baseline === null) {
+            throw new InvalidRequestError(`Measure the queries of ${request.params.database} before the migration `
+                + 'first')
+        }
+
+        const report = compareSets(baseline, await measureSet(engine, request.params.database, baseline.queries,
+            config.queryTimeoutSeconds, config.fullScanThreshold), options)
+        store.writeQueryReport(request.params.connection, request.params.database, report)
+
+        return {
+            report,
+            stateBefore: await stateBefore(engine, request.params.database, baseline),
+        }
+    })
 
     app.post<{
         Params: DatabaseParams

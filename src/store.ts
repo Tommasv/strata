@@ -124,6 +124,14 @@ const schema = `
         updated_at TEXT NOT NULL,
         PRIMARY KEY (connection_id, database_name)
     );
+    CREATE TABLE IF NOT EXISTS query_baselines (
+        connection_id TEXT NOT NULL,
+        database_name TEXT NOT NULL,
+        data TEXT NOT NULL,
+        report TEXT,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (connection_id, database_name)
+    );
 `
 
 const mapHistory = (row: HistoryRow): HistoryEntry => ({
@@ -290,6 +298,34 @@ export const createStore = (path: string) => {
                     branch = excluded.branch, updated_at = excluded.updated_at
             `).run(connectionId, database, branch, now())
         },
+        readQueryBaseline: (connectionId: string, database: string): {
+            data: unknown
+            report: unknown
+        } | null => {
+            const row = db.prepare(`
+                SELECT data, report FROM query_baselines WHERE connection_id = ? AND database_name = ?
+            `).get(connectionId, database) as {
+                data: string
+                report: string | null
+            } | undefined
+
+            return row === undefined ? null : {
+                data: JSON.parse(row.data) as unknown,
+                report: row.report === null ? null : JSON.parse(row.report) as unknown,
+            }
+        },
+        writeQueryBaseline: (connectionId: string, database: string, data: unknown): void => {
+            db.prepare(`
+                INSERT INTO query_baselines (connection_id, database_name, data, report, created_at)
+                VALUES (?, ?, ?, NULL, ?)
+                ON CONFLICT (connection_id, database_name) DO UPDATE SET
+                    data = excluded.data, report = NULL, created_at = excluded.created_at
+            `).run(connectionId, database, JSON.stringify(data), now())
+        },
+        writeQueryReport: (connectionId: string, database: string, report: unknown): void => {
+            db.prepare('UPDATE query_baselines SET report = ? WHERE connection_id = ? AND database_name = ?')
+                .run(JSON.stringify(report), connectionId, database)
+        },
         listConnections: (): unknown[] => {
             const rows = db.prepare('SELECT data FROM connections ORDER BY created_at, id').all() as Array<{
                 data: string
@@ -307,6 +343,7 @@ export const createStore = (path: string) => {
             db.prepare('DELETE FROM connections WHERE id = ?').run(id)
             db.prepare('DELETE FROM sidebar_layouts WHERE connection_id = ?').run(id)
             db.prepare('DELETE FROM branches WHERE connection_id = ?').run(id)
+            db.prepare('DELETE FROM query_baselines WHERE connection_id = ?').run(id)
         },
         readSidebar: (owner: string, connectionId: string): SidebarLayout => {
             const query = db.prepare('SELECT data FROM sidebar_layouts WHERE owner = ? AND connection_id = ?')

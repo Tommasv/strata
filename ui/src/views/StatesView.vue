@@ -30,6 +30,7 @@ import {
     type Snapshot,
     type SnapshotOverview,
 } from '../api'
+import QueryCheckPanel from '../components/QueryCheckPanel.vue'
 import RowDiffPanel from '../components/RowDiffPanel.vue'
 import { askConfirmation } from '../confirm'
 import { bytes, count, dateTime, relativeTime } from '../format'
@@ -225,6 +226,18 @@ const restore = async (snapshot: Snapshot) => {
     } catch (failure) {
         error.value = (failure as Error).message
     }
+}
+
+const restoreById = async (id: string) => {
+    const snapshot = overview.value?.snapshots.find((item) => item.id === id)
+
+    if (snapshot === undefined) {
+        error.value = 'The state saved before the measurement no longer exists'
+
+        return
+    }
+
+    await restore(snapshot)
 }
 
 const remove = async (snapshots: Snapshot[]) => {
@@ -712,6 +725,15 @@ onBeforeUnmount(() => {
                 <code>strata save {{ database }}</code> in the Strata container from your migration script.
             </p>
         </div>
+
+        <QueryCheckPanel
+            v-if="overview"
+            :connection="connection"
+            :database="database"
+            :writable="props.writable"
+            :busy="running !== null"
+            @restore="restoreById"
+        />
 
         <div v-if="comparison" class="card comparison">
             <div class="card-head">

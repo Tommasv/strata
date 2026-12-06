@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Query check around a migration: measure the favourite and recent SELECT queries of a database before it, measure
+  them again after it and see which got slower, lost an index or fail, with the suggested index and a button back to
+  the state saved before. `strata check <database> --baseline` and `strata check <database>` do the same from a
+  script and exit with 1 when a query got worse.
+
 ## 0.2.0 – 2026-12-06
 
 - Instant restore for MariaDB: Strata keeps a ready copy of each manual state up to `instantRestoreMiB` (2048 MiB by

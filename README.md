@@ -73,6 +73,7 @@ STRATA_CONNECTIONS_FILE=./my-connections.local.yaml docker compose up --build st
 | Import and export | Database dump (gzip, zstd or plain), SQL import of any size (uploaded in chunks) with optional anonymization, CSV/JSON/SQL export of tables and results, CSV import |
 | States | Named states per database, restore with confirmation, automatic save before every restore, compare a state with the current data or with another state (tables, added, removed and changed rows), data per git branch, clean-up |
 | Migrations | Doctrine, Nextras, Phinx and Laravel migration logs next to the states, with the state saved before each migration and a way back to it |
+| Query check | Measure the queries you use before a migration and again after it: which got slower, lost an index or fail, with an index suggestion and the way back to the state saved before; `strata check` exits with 1 for CI and scripts |
 | Advisor | `EXPLAIN` and optional measured run, thirteen rules ordered by impact with a one-line cause, index suggestions as statements, trial indexes measured before and after, rewritten queries checked for the same rows |
 | Settings | Add, test and change connections (with SSH tunnels), limits and the Claude key in the app; secrets are stored encrypted and changes apply without a restart |
 | Any screen | Works on desktop, tablet and phone: the database list becomes a drawer and dialogs become bottom sheets |
@@ -120,6 +121,39 @@ The States page also lists the migrations recorded in the database (`doctrine_mi
 `migration_versions` of Doctrine Migrations, `migrations` of Nextras Migrations or Laravel, `phinxlog` of Phinx),
 newest first, and for each one the newest state saved before it ran, with a button to go back to it. Times without a
 time zone are read as the local time of the browser; Laravel does not record when a migration ran.
+
+#### Query check
+
+A migration that drops an index or changes a column can make queries slow or break them without any error at deploy
+time. The query check catches that before the application does:
+
+1. Before the migration, **Measure before migration** on the States page measures up to 30 SELECT queries of the
+   database: favourites first, then the query history (queries with `?` or `$1` placeholders, failed and writing ones
+   are skipped). Each runs in a read-only transaction, up to three times within two seconds, and Strata keeps the
+   median time, the rows examined and the plan.
+2. After the migration, **Check after migration** measures the same queries again and lists the ones that got
+   slower (1.5× and at least 5 ms more by default; times under 1 ms count as 1 ms), the ones where a table lost its
+   index and is now read in full, and the ones that fail now. For a slower query it shows the index the advisor
+   suggests; open the query in the editor to measure that index on a copy before you add it.
+3. If the migration was a mistake, **Back to before** restores the newest state saved before the measurement.
+
+Slow query logs and `pg_stat_statements` are not used as a source: they keep queries with their values replaced by
+placeholders, which cannot be run again as they are. Give your own queries with `--queries` instead.
+
+From the command line, in a deploy script or CI:
+
+```bash
+docker exec strata strata save shop "Before migration"
+docker exec strata strata check shop --baseline
+./migrate
+docker exec strata strata check shop
+```
+
+`check --baseline` measures the favourites and history, or the SELECT queries in a file separated by `;`
+(`--queries queries.sql` with a path inside the container, or
+`docker exec -i strata strata check shop --baseline --queries - < queries.sql`). `check` prints the queries that got worse with the index
+to try and exits with 1 when there is one, together with the `strata restore` command that goes back.
+`--threshold 2` and `--min-ms 20` change what counts as slower.
 
 #### From the command line
 

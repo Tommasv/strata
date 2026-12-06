@@ -78,11 +78,15 @@ export const measureQuery = async (
     }
 }
 
-const runSelect = async (engine: Engine, database: string, sql: string, timeoutSeconds: number, label: string):
-    Promise<QueryResult> => {
+export const isSingleSelect = (sql: string): boolean => {
     const keyword = firstKeyword(sql)
 
-    if ((keyword !== 'SELECT' && keyword !== 'WITH') || ! isReadStatement(sql) || splitStatements(sql).length !== 1) {
+    return (keyword === 'SELECT' || keyword === 'WITH') && isReadStatement(sql) && splitStatements(sql).length === 1
+}
+
+const runSelect = async (engine: Engine, database: string, sql: string, timeoutSeconds: number, label: string):
+    Promise<QueryResult> => {
+    if (! isSingleSelect(sql)) {
         throw new InvalidRequestError(`The ${label} must be a single SELECT`)
     }
 

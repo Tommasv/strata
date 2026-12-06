@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises'
 import { createInterface } from 'node:readline/promises'
 import { Writable } from 'node:stream'
 import { parseArgs } from 'node:util'
@@ -36,6 +37,9 @@ Commands:
   switch <database> <branch>        Keep the data of the current git branch and switch to the data of
                                     <branch>; needs --confirm <database>
   hook <database>...                Print a git post-checkout hook that runs switch for the databases
+  check <database> --baseline       Measure the queries of the database before a migration
+  check <database>                  Measure them again and list the ones that got slower, use a worse plan
+                                    or fail; exits with 1 when there is one
   hash-password                     Read a password and print its hash for the users list
 
 Options:
@@ -45,6 +49,10 @@ Options:
   --from <branch>                   Branch that was checked out before, for switch when Strata does not
                                     know it yet
   --container <name>                Container that runs Strata, for hook (default: strata)
+  --queries <file>                  SELECT queries to measure for check --baseline, separated by ;
+                                    (- reads them from standard input; default: favourites and history)
+  --threshold <ratio>               How many times slower counts as slower for check (default: 1.5)
+  --min-ms <ms>                     Smallest slow-down in ms that counts for check (default: 5)
   -h, --help                        Show this help`
 
 const megabytes = (bytes: number): string => `${(bytes / 1024 / 1024).toFixed(1)} MB`
@@ -91,6 +99,18 @@ export const run = async (argv: string[], api: Api, print: (line: string) => voi
                 type: 'string',
             },
             from: {
+                type: 'string',
+            },
+            baseline: {
+                type: 'boolean',
+            },
+            queries: {
+                type: 'string',
+            },
+            threshold: {
+                type: 'string',
+            },
+            'min-ms': {
                 type: 'string',
             },
             help: {
@@ -268,7 +288,147 @@ export const run = async (argv: string[], api: Api, print: (line: string) => voi
         return
     }
 
+    if (command === 'check') {
+        await check(api, base, database, values, print)
+
+        return
+    }
+
     throw new CliError(`Unknown command ${command}\n\n${usage}`)
+}
+
+type Measurement = {
+    sql: string
+    durationMs: number | null
+    examinedRows: number | null
+    error: string | null
+}
+
+type Checked = {
+    sql: string
+    verdict: string
+    ratio: number | null
+    planChanges: string[]
+    before: Measurement
+    after: Measurement
+    advice: {
+        indexSql: string | null
+    } | null
+}
+
+type StateBefore = {
+    id: string
+    name: string
+    createdAt: string
+} | null
+
+const shortSql = (sql: string): string => {
+    const line = sql.replace(/\s+/g, ' ').trim()
+
+    return line.length > 90 ? `${line.slice(0, 89)}…` : line
+}
+
+const milliseconds = (value: number | null): string => {
+    if (value === null) {
+        return '—'
+    }
+
+    return value < 1 ? '< 1 ms' : `${value} ms`
+}
+
+const readQueries = async (path: string): Promise<string> => {
+    if (path !== '-') {
+        return readFile(path, 'utf8')
+    }
+
+    const chunks: Buffer[] = []
+
+    for await (const chunk of process.stdin) {
+        chunks.push(chunk as Buffer)
+    }
+
+    return Buffer.concat(chunks).toString('utf8')
+}
+
+const check = async (
+    api: Api,
+    base: string,
+    database: string,
+    values: {
+        baseline?: boolean
+        queries?: string
+        threshold?: string
+        'min-ms'?: string
+    },
+    print: (line: string) => void,
+): Promise<void> => {
+    if (values.baseline === true) {
+        const response = await api('POST', `${base}/query-check/baseline`, values.queries === undefined
+            ? {}
+            : {
+                queries: [await readQueries(values.queries)],
+            }) as {
+            baseline: {
+                queries: Measurement[]
+            }
+        }
+        const queries = response.baseline.queries
+        print(`Measured ${queries.length} ${queries.length === 1 ? 'query' : 'queries'} of ${database}`)
+
+        for (const query of queries) {
+            print(`  ${(query.error === null ? milliseconds(query.durationMs) : 'fails').padEnd(9)} `
+                + `${shortSql(query.sql)}${query.error === null ? '' : `\n            ${query.error}`}`)
+        }
+
+        return
+    }
+
+    const response = await api('POST', `${base}/query-check/compare`, {
+        threshold: values.threshold === undefined ? undefined : Number(values.threshold),
+        minMs: values['min-ms'] === undefined ? undefined : Number(values['min-ms']),
+    }) as {
+        report: {
+            regressions: number
+            queries: Checked[]
+        }
+        stateBefore: StateBefore
+    }
+    const { report, stateBefore } = response
+    const changed = report.queries.filter((query) => query.verdict !== 'same')
+    const describe = (query: Checked): string => {
+        if (query.verdict === 'broken' || query.verdict === 'failing') {
+            return query.after.error ?? ''
+        }
+
+        const timing = `${milliseconds(query.before.durationMs)} → ${milliseconds(query.after.durationMs)}`
+
+        return [
+            query.verdict === 'slower' || query.verdict === 'faster' ? `${timing} (${query.ratio}×)` : timing,
+            ...query.planChanges,
+        ].join(', ')
+    }
+
+    for (const query of changed) {
+        print(`${query.verdict.padEnd(8)} ${describe(query)}\n         ${shortSql(query.sql)}`)
+
+        if (query.advice?.indexSql) {
+            print(`         try: ${query.advice.indexSql}`)
+        }
+    }
+
+    const same = report.queries.length - changed.length
+    print(`${report.queries.length} queries of ${database} checked: ${report.regressions} got worse, ${same} `
+        + 'unchanged')
+
+    if (report.regressions > 0) {
+        const back = stateBefore === null
+            ? ''
+            : `\nTo go back to "${stateBefore.name}", saved ${stateBefore.createdAt}: strata restore ${database} `
+                + `${stateBefore.id} --confirm ${database}`
+
+        throw new CliError(`${report.regressions} ${report.regressions === 1 ? 'query' : 'queries'} of ${database} `
+            + `got worse${back}`)
+    }
 }
 
 const shellQuote = (value: string): string => `'${value.replaceAll('\'', '\'\\\'\'')}'`

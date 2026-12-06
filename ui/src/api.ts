@@ -293,6 +293,63 @@ export type RewriteCheck = {
     } | null
 }
 
+export type QueryMeasurement = {
+    sql: string
+    source: 'favorite' | 'history' | 'given'
+    durationMs: number | null
+    runs: number
+    examinedRows: number | null
+    resultRows: number | null
+    plan: Array<{
+        table: string
+        access: 'table-scan' | 'index-scan' | 'lookup'
+    }>
+    error: string | null
+}
+
+export type QueryVerdict = 'broken' | 'slower' | 'plan' | 'faster' | 'fixed' | 'failing' | 'same'
+
+export type CheckedQuery = {
+    sql: string
+    source: QueryMeasurement['source']
+    before: QueryMeasurement
+    after: QueryMeasurement
+    verdict: QueryVerdict
+    ratio: number | null
+    planChanges: string[]
+    advice: {
+        headline: string | null
+        title: string
+        indexSql: string | null
+    } | null
+}
+
+export type QueryCheckReport = {
+    threshold: number
+    minMs: number
+    baselineAt: string
+    checkedAt: string
+    regressions: number
+    queries: CheckedQuery[]
+}
+
+export type QueryCheck = {
+    baseline: {
+        createdAt: string
+        queries: QueryMeasurement[]
+    } | null
+    report: QueryCheckReport | null
+    candidates: Array<{
+        sql: string
+        source: QueryMeasurement['source']
+    }>
+    stateBefore: {
+        id: string
+        name: string
+        createdAt: string
+    } | null
+}
+
 export type Snapshot = {
     id: string
     name: string
