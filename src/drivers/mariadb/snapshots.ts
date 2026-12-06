@@ -37,6 +37,7 @@ export type SnapshotMeta = {
 export type Snapshot = SnapshotMeta & {
     storageDatabase: string
     sizeBytes: number
+    instant: boolean
 }
 
 export type SchemaState = {
@@ -63,6 +64,10 @@ export class CancelledError extends Error {
 export const newSnapshotId = (): string => randomBytes(6).toString('hex')
 
 export const storageDatabaseFor = (id: string): string => `${snapshotPrefix}${id}`
+
+const readyPrefix = `${snapshotPrefix}ready_`
+
+export const readyDatabaseFor = (id: string): string => `${readyPrefix}${id}`
 
 const definitionOrder: DefinitionKind[] = ['view', 'procedure', 'function', 'trigger', 'event']
 
@@ -299,6 +304,74 @@ export const readMeta = async (client: Client | PoolConnection, storage: string)
     }
 }
 
+const readyCopyOf = async (client: Client | PoolConnection, ready: string): Promise<string | null> => {
+    try {
+        const rows = await select<{
+            value: string
+        }>(client, `SELECT value FROM ${qualified(ready, metaTable)} WHERE name = 'ready'`)
+
+        return rows.length === 0 ? null : rows[0].value
+    } catch {
+        return null
+    }
+}
+
+export const dropReadyCopy = async (connection: PoolConnection, id: string): Promise<void> => {
+    await connection.query(`DROP DATABASE IF EXISTS ${quoteIdentifier(readyDatabaseFor(id))}`)
+}
+
+export const prepareReadyCopy = async (
+    connection: PoolConnection,
+    snapshot: SnapshotMeta,
+    isCancelled: () => boolean,
+): Promise<void> => {
+    const ready = readyDatabaseFor(snapshot.id)
+    const source = storageDatabaseFor(snapshot.id)
+
+    try {
+        await dropReadyCopy(connection, snapshot.id)
+        await connection.query(
+            `CREATE DATABASE ${quoteIdentifier(ready)} CHARACTER SET ${snapshot.charset} COLLATE ${snapshot.collation}`,
+        )
+        await connection.query(`
+            CREATE TABLE ${qualified(ready, metaTable)} (name VARCHAR(64) PRIMARY KEY, value LONGTEXT NOT NULL)
+            ENGINE = InnoDB
+        `)
+
+        for (const table of snapshot.tables) {
+            await createTable(connection, ready, table)
+        }
+
+        for (const table of snapshot.tables) {
+            if (isCancelled()) {
+                throw new CancelledError()
+            }
+
+            await copyRows(connection, source, ready, table)
+        }
+
+        await connection.query(`INSERT INTO ${qualified(ready, metaTable)} (name, value) VALUES ('ready', ?)`, [
+            snapshot.id,
+        ])
+    } catch (error) {
+        await dropReadyCopy(connection, snapshot.id)
+
+        throw error
+    }
+}
+
+const hasReadyCopy = async (connection: PoolConnection, snapshot: SnapshotMeta): Promise<boolean> => {
+    const ready = readyDatabaseFor(snapshot.id)
+
+    if (await readyCopyOf(connection, ready) !== snapshot.id) {
+        return false
+    }
+
+    const present = new Set(await tablesIn(connection, ready))
+
+    return present.size === snapshot.tables.length && snapshot.tables.every((table) => present.has(table.name))
+}
+
 export const listSnapshots = async (client: Client): Promise<Snapshot[]> => {
     const sizes = new Map((await select<{
         name: string
@@ -321,14 +394,17 @@ export const listSnapshots = async (client: Client): Promise<Snapshot[]> => {
     }))
     const snapshots: Snapshot[] = []
 
-    for (const schema of schemas) {
+    for (const schema of schemas.filter((item) => ! item.name.startsWith(readyPrefix))) {
         const meta = await readMeta(client, schema.name)
 
         if (meta !== null) {
+            const ready = readyDatabaseFor(meta.id)
+
             snapshots.push({
                 ...meta,
                 storageDatabase: schema.name,
-                sizeBytes: Number(schema.size ?? 0),
+                sizeBytes: Number(schema.size ?? 0) + Number(sizes.get(ready) ?? 0),
+                instant: sizes.has(ready) && await readyCopyOf(client, ready) === meta.id,
             })
         }
     }
@@ -532,6 +608,7 @@ export const restoreSnapshot = async (
         throw new SnapshotError(`Saved state ${request.snapshot.name} is incomplete and cannot be restored`)
     }
 
+    const instant = await hasReadyCopy(connection, request.snapshot)
     progress('saving the current state', null, 0, 0)
     const auto = storageDatabaseFor(request.autoId)
     const state = await readState(connection, request.database)
@@ -581,21 +658,38 @@ export const restoreSnapshot = async (
         ...detail,
     })
 
-    for (const table of request.snapshot.tables) {
-        if (isCancelled()) {
-            throw new CancelledError()
-        }
-
-        progress('creating tables', table.name, 0, request.snapshot.tables.length)
-        detail.createdTables.push(table.name)
+    if (instant) {
+        const ready = readyDatabaseFor(request.snapshot.id)
+        progress('switching to the ready copy', null, 0, request.snapshot.tables.length)
+        detail.createdTables = request.snapshot.tables.map((table) => table.name)
         journal('copying', {
             ...detail,
         })
-        await createTable(connection, request.database, table)
+
+        if (detail.createdTables.length > 0) {
+            await connection.query(`RENAME TABLE ${detail.createdTables.map((table) => `${qualified(ready, table)}`
+                + ` TO ${qualified(request.database, table)}`).join(', ')}`)
+        }
+
+        await dropReadyCopy(connection, request.snapshot.id)
+    } else {
+        for (const table of request.snapshot.tables) {
+            if (isCancelled()) {
+                throw new CancelledError()
+            }
+
+            progress('creating tables', table.name, 0, request.snapshot.tables.length)
+            detail.createdTables.push(table.name)
+            journal('copying', {
+                ...detail,
+            })
+            await createTable(connection, request.database, table)
+        }
+
+        await copyTablesInParallel(client, source, request.database, await largestFirst(connection, source,
+            request.snapshot.tables), progress, isCancelled)
     }
 
-    await copyTablesInParallel(client, source, request.database, await largestFirst(connection, source,
-        request.snapshot.tables), progress, isCancelled)
     progress('recreating views, routines, triggers and events', null, request.snapshot.tables.length,
         request.snapshot.tables.length)
     await createDefinitions(connection, request.database, request.snapshot.definitions)
@@ -654,6 +748,7 @@ export const dropSnapshot = async (connection: PoolConnection, snapshot: Snapsho
         throw new SnapshotError(`${snapshot.storageDatabase} has no matching state metadata`)
     }
 
+    await dropReadyCopy(connection, snapshot.id)
     await connection.query(`DROP DATABASE ${quoteIdentifier(snapshot.storageDatabase)}`)
 }
 

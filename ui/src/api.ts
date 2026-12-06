@@ -86,8 +86,8 @@ export type SettingsConnection = {
 }
 
 export type SettingsView = {
-    general: Record<'queryTimeoutSeconds' | 'resultRowLimit' | 'keepAutoSnapshots' | 'fullScanThreshold',
-        GeneralSetting>
+    general: Record<'queryTimeoutSeconds' | 'resultRowLimit' | 'keepAutoSnapshots' | 'fullScanThreshold'
+        | 'instantRestoreMiB', GeneralSetting>
     ai: {
         fixed: boolean
         model: string
@@ -276,6 +276,7 @@ export type Snapshot = {
     complete: boolean
     storageDatabase: string
     sizeBytes: number
+    instant?: boolean
     suggestCleanup: boolean
     tables: Array<{
         name: string
@@ -311,6 +312,7 @@ export type MigrationLog = {
 export type SnapshotOverview = {
     snapshots: Snapshot[]
     databaseSizeBytes: number
+    instantRestoreBytes: number
     totalSizeBytes: number
     operations: Operation[]
 }

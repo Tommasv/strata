@@ -29,7 +29,8 @@ export type UserConfig = {
     admin: boolean
 }
 
-export type SettingKey = 'queryTimeoutSeconds' | 'resultRowLimit' | 'keepAutoSnapshots' | 'fullScanThreshold' | 'ai'
+export type SettingKey = 'queryTimeoutSeconds' | 'resultRowLimit' | 'keepAutoSnapshots' | 'fullScanThreshold'
+    | 'instantRestoreMiB' | 'ai'
 
 export type ConnectionOrigin = 'file' | 'app'
 
@@ -71,6 +72,7 @@ export type Config = {
     resultRowLimit: number
     keepAutoSnapshots: number
     fullScanThreshold: number
+    instantRestoreMiB: number
     ai: AiConfig | null
     fixed: SettingKey[]
 }
@@ -130,6 +132,7 @@ type RawConfig = {
     resultRowLimit?: unknown
     keepAutoSnapshots?: unknown
     fullScanThreshold?: unknown
+    instantRestoreMiB?: unknown
     connections?: unknown
     ai?: unknown
 }
@@ -434,7 +437,7 @@ const parseUser = (raw: RawUser, connections: Set<string>): UserConfig => {
 }
 
 const settingKeys: SettingKey[] = ['queryTimeoutSeconds', 'resultRowLimit', 'keepAutoSnapshots', 'fullScanThreshold',
-    'ai']
+    'instantRestoreMiB', 'ai']
 
 const positiveNumber = (value: unknown, field: string, fallback: number): number => {
     if (value === undefined || value === null) {
@@ -443,6 +446,18 @@ const positiveNumber = (value: unknown, field: string, fallback: number): number
 
     if (typeof value !== 'number' || ! Number.isFinite(value) || value <= 0) {
         throw new Error(`${field} must be a positive number`)
+    }
+
+    return value
+}
+
+const wholeNumber = (value: unknown, field: string, fallback: number): number => {
+    if (value === undefined || value === null) {
+        return fallback
+    }
+
+    if (typeof value !== 'number' || ! Number.isInteger(value) || value < 0) {
+        throw new Error(`${field} must be a whole number from 0`)
     }
 
     return value
@@ -502,6 +517,7 @@ export const parseConfigDocument = (
         resultRowLimit: positiveNumber(raw.resultRowLimit, 'resultRowLimit', 1000),
         keepAutoSnapshots: positiveNumber(raw.keepAutoSnapshots, 'keepAutoSnapshots', 5),
         fullScanThreshold: positiveNumber(raw.fullScanThreshold, 'fullScanThreshold', 1000),
+        instantRestoreMiB: wholeNumber(raw.instantRestoreMiB, 'instantRestoreMiB', 2048),
         ai,
         fixed: settingKeys.filter((key) => raw[key] !== undefined && raw[key] !== null),
     }

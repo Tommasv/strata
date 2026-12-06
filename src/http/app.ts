@@ -201,7 +201,8 @@ export const createApp = (options: AppOptions): {
     const clients = new Map([...engines.values()]
         .filter((engine): engine is MariadbEngine => engine.kind === 'mariadb')
         .map((engine) => [engine.config.id, engine.client]))
-    const snapshots = createSnapshotService(store, () => config.keepAutoSnapshots)
+    const snapshots = createSnapshotService(store, () => config.keepAutoSnapshots,
+        () => config.instantRestoreMiB)
     const imports = new Map<string, ImportProgress & {
         state?: 'running' | 'done' | 'failed'
         result?: unknown

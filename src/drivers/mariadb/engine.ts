@@ -28,6 +28,7 @@ import {
     discardSave,
     dropSnapshot,
     listSnapshots,
+    prepareReadyCopy,
     readMeta,
     restoreSnapshot,
     rollbackRestore,
@@ -72,6 +73,8 @@ const createStates = (client: Client): StateDriver => ({
             snapshot: request.snapshot as Snapshot,
         }, task.journal, task.progress, task.isCancelled)
     }),
+    prepare: (snapshot, isCancelled) => withSnapshotConnection(client, (connection) =>
+        prepareReadyCopy(connection, snapshot as Snapshot, isCancelled)),
     undoRestore: (database, detail) => withSnapshotConnection(client, (connection) =>
         rollbackRestore(connection, database, detail as RestoreDetail)),
     drop: (snapshot) => withSnapshotConnection(client, (connection) => dropSnapshot(connection, snapshot as Snapshot)),

@@ -22,6 +22,7 @@ export const generalLimits: Record<GeneralKey, [number, number]> = {
     resultRowLimit: [1, 100000],
     keepAutoSnapshots: [1, 100],
     fullScanThreshold: [1, 1000000000],
+    instantRestoreMiB: [0, 1048576],
 }
 
 const generalKeys = Object.keys(generalLimits) as GeneralKey[]
@@ -233,6 +234,7 @@ export const createSettings = (options: {
             resultRowLimit: pick('resultRowLimit'),
             keepAutoSnapshots: pick('keepAutoSnapshots'),
             fullScanThreshold: pick('fullScanThreshold'),
+            instantRestoreMiB: pick('instantRestoreMiB'),
             ai: file.fixed.includes('ai') ? file.ai : appAi(),
             connections: [
                 ...file.connections.map((connection) => connection.aiFixed || overrides[connection.id] === undefined

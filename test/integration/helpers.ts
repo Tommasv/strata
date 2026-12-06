@@ -119,7 +119,7 @@ export const fingerprint = async (database: string): Promise<Record<string, unkn
 
 export const sqliteDirectory = '/tmp/strata-it-sqlite'
 
-export const testConfig = (): Config => ({
+export const testConfig = (overrides: Partial<Config> = {}): Config => ({
     dataDir: '/tmp',
     port: 0,
     listenHost: '127.0.0.1',
@@ -152,13 +152,15 @@ connections:
       path: ${sqliteDirectory}
       mode: readWrite
       writable: ['strata_it_*']
+instantRestoreMiB: 0
 `),
+    ...overrides,
 })
 
-export const testApp = () => {
+export const testApp = (overrides: Partial<Config> = {}) => {
     const store = createStore(':memory:')
     const created = createApp({
-        config: testConfig(),
+        config: testConfig(overrides),
         store,
         uiDir: null,
     })

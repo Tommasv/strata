@@ -92,10 +92,17 @@ A saved state is a copy of one database kept on the same server in a hidden data
    nothing is copied), then copies the saved tables back and recreates views, triggers, routines and events.
 4. The restored state stays untouched, so you can return to it again; the automatic state lets you undo the restore.
 
+**Instant restore (MariaDB).** After you save a state, Strata prepares a second, ready copy of it in the background
+(`__strata_ready_<id>`). Restoring then moves that copy in with one `RENAME TABLE` instead of copying rows, so it takes
+under a second whatever the size of the database (0.06 s for 1 GB), and the next ready copy is prepared in the
+background again. Until it is ready, a restore copies the rows as described above. Ready copies are kept for manual states up to 2048 MiB
+(`instantRestoreMiB`, 0 turns them off) and double the disk space those states take. Measured numbers are in
+[docs/benchmark.md](docs/benchmark.md).
+
 Every step is written to a journal. If a restore fails, Strata rolls back to exactly the previous state; if Strata
 stops in the middle, the next start offers to roll the unfinished operation back.
 
-Each state takes as much space as the database itself. Strata shows the sizes, suggests removing automatic states
+Each state takes as much space as the database itself, twice as much with a ready copy. Strata shows the sizes, suggests removing automatic states
 beyond the newest five (configurable) and never deletes anything without a confirmation.
 
 Known limits: sequences are not supported yet; system-versioned tables keep only their current rows; tables in other
@@ -325,6 +332,7 @@ queryTimeoutSeconds: 30
 resultRowLimit: 1000
 keepAutoSnapshots: 5
 fullScanThreshold: 1000
+instantRestoreMiB: 2048
 
 connections:
     - id: local

@@ -29,6 +29,7 @@ export type SnapshotOverview = {
         suggestCleanup: boolean
     }>
     databaseSizeBytes: number
+    instantRestoreBytes: number
     totalSizeBytes: number
     operations: OperationView[]
 }
@@ -43,9 +44,17 @@ export class NotFound extends Error {
     readonly statusCode = 404
 }
 
-export const createSnapshotService = (store: Store, keepAutoSnapshots: () => number) => {
+export const createSnapshotService = (
+    store: Store,
+    keepAutoSnapshots: () => number,
+    instantRestoreMiB: () => number,
+) => {
     const running = new Map<string, Running>()
     const busy = new Set<string>()
+    const preparing = new Map<string, {
+        cancelled: boolean
+        done: Promise<void>
+    }>()
     store.markInterrupted()
 
     const view = (operation: Operation): OperationView => ({
@@ -140,6 +149,49 @@ export const createSnapshotService = (store: Store, keepAutoSnapshots: () => num
         isCancelled: () => state.cancelled,
     })
 
+    const prepare = (engine: Engine, snapshot: StateSummary): void => {
+        const key = `${engine.config.id}/${snapshot.id}`
+        const limit = instantRestoreMiB() * 1048576
+
+        if (
+            engine.states.prepare === undefined
+            || snapshot.kind !== 'manual'
+            || ! snapshot.complete
+            || snapshot.instant === true
+            || limit === 0
+            || snapshot.sizeBytes > limit
+            || preparing.has(key)
+        ) {
+            return
+        }
+
+        const entry = {
+            cancelled: false,
+            done: Promise.resolve(),
+        }
+        preparing.set(key, entry)
+        entry.done = engine.states.prepare(snapshot, () => entry.cancelled)
+            .catch(() => undefined)
+            .finally(() => preparing.delete(key))
+    }
+
+    const prepareById = async (engine: Engine, snapshotId: string): Promise<void> => {
+        const snapshot = (await engine.states.list()).find((item) => item.id === snapshotId)
+
+        if (snapshot !== undefined) {
+            prepare(engine, snapshot)
+        }
+    }
+
+    const stopPreparing = async (engine: Engine, snapshotId: string): Promise<void> => {
+        const entry = preparing.get(`${engine.config.id}/${snapshotId}`)
+
+        if (entry !== undefined) {
+            entry.cancelled = true
+            await entry.done
+        }
+    }
+
     const undoSave = (engine: Engine) => async (id: string) => {
         const storage = store.getOperation(id)?.detail.storageDatabase
 
@@ -177,12 +229,17 @@ export const createSnapshotService = (store: Store, keepAutoSnapshots: () => num
             const automatic = snapshots.filter((item) => item.kind === 'auto')
             const stale = new Set(automatic.slice(keepAutoSnapshots()).map((item) => item.id))
 
+            for (const snapshot of snapshots) {
+                prepare(engine, snapshot)
+            }
+
             return {
                 snapshots: snapshots.map((item) => ({
                     ...item,
                     suggestCleanup: stale.has(item.id),
                 })),
                 databaseSizeBytes: await engine.states.databaseSize(database),
+                instantRestoreBytes: engine.states.prepare === undefined ? 0 : instantRestoreMiB() * 1048576,
                 totalSizeBytes: snapshots.reduce((sum, item) => sum + item.sizeBytes, 0),
                 operations: store.listOperations(engine.config.id, database).map(view),
             }
@@ -232,13 +289,16 @@ export const createSnapshotService = (store: Store, keepAutoSnapshots: () => num
                 kind: 'save',
                 database,
                 snapshotId,
-            }, (id, state) => engine.states.save({
-                database,
-                name: name.trim() === '' ? new Date().toISOString() : name.trim(),
-                note,
-                kind: 'manual',
-                id: snapshotId,
-            }, taskFor(id, state)), undoSave(engine))
+            }, async (id, state) => {
+                await engine.states.save({
+                    database,
+                    name: name.trim() === '' ? new Date().toISOString() : name.trim(),
+                    note,
+                    kind: 'manual',
+                    id: snapshotId,
+                }, taskFor(id, state))
+                await prepareById(engine, snapshotId)
+            }, undoSave(engine))
         },
         restore: async (engine: Engine, database: string, snapshotId: string, confirmText: string | undefined):
             Promise<string> => {
@@ -251,12 +311,15 @@ export const createSnapshotService = (store: Store, keepAutoSnapshots: () => num
                 kind: 'restore',
                 database,
                 snapshotId,
-            }, (id, state) => engine.states.restore({
-                database,
-                snapshot,
-                autoId,
-                autoName: `Before restoring "${snapshot.name}"`,
-            }, taskFor(id, state)), undoRestore(engine, database))
+            }, async (id, state) => {
+                await engine.states.restore({
+                    database,
+                    snapshot,
+                    autoId,
+                    autoName: `Before restoring "${snapshot.name}"`,
+                }, taskFor(id, state))
+                await prepareById(engine, snapshotId)
+            }, undoRestore(engine, database))
         },
         recover: async (engine: Engine, operationId: string): Promise<OperationView> => {
             const operation = store.getOperation(operationId)
@@ -303,6 +366,9 @@ export const createSnapshotService = (store: Store, keepAutoSnapshots: () => num
 
             return view(operation)
         },
+        preparations: async (): Promise<void> => {
+            await Promise.all([...preparing.values()].map((entry) => entry.done))
+        },
         wait: async (operationId: string): Promise<OperationView> => {
             await running.get(operationId)?.done
 
@@ -316,6 +382,7 @@ export const createSnapshotService = (store: Store, keepAutoSnapshots: () => num
                 throw new ConfirmationRequired(`Delete saved state "${snapshot.name}" for good?`, 'click', null)
             }
 
+            await stopPreparing(engine, snapshotId)
             await engine.states.drop(snapshot)
         },
         removeById: async (engine: Engine, snapshotId: string, confirmed: boolean): Promise<void> => {

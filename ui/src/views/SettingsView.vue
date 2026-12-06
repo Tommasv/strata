@@ -30,6 +30,7 @@ const general = reactive<Record<GeneralKey, string>>({
     resultRowLimit: '',
     keepAutoSnapshots: '',
     fullScanThreshold: '',
+    instantRestoreMiB: '',
 })
 const generalState = ref<'idle' | 'saving' | 'saved'>('idle')
 const generalError = ref<string | null>(null)
@@ -78,6 +79,13 @@ const generalFields: Array<{
         label: 'Full scan warning from',
         unit: 'rows',
         hint: 'The advisor flags full scans of tables larger than this.',
+    },
+    {
+        key: 'instantRestoreMiB',
+        label: 'Instant restore up to',
+        unit: 'MiB',
+        hint: 'MariaDB states up to this size keep a ready copy, so restoring takes a moment. '
+            + 'It doubles their disk use; 0 turns it off.',
     },
 ]
 

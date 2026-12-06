@@ -394,7 +394,9 @@ onBeforeUnmount(() => {
             <button type="submit" class="btn primary"><Save class="icon-sm" />Save current state</button>
             <span v-if="overview" class="faint small full">
                 Needs about {{ bytes(overview.databaseSizeBytes) }}
-                {{ sqlite ? 'in the Strata data directory' : 'on the database server' }}.
+                {{ sqlite ? 'in the Strata data directory' : 'on the database server' }}<template
+                    v-if="overview.databaseSizeBytes <= overview.instantRestoreBytes"
+                >, twice that with the ready copy for instant restore</template>.
                 <template v-if="postgres">
                     No other application may be connected to {{ database }} while it is copied.
                 </template>
@@ -441,6 +443,13 @@ onBeforeUnmount(() => {
                             {{ snapshot.kind === 'auto' ? 'automatic' : 'manual' }}
                         </span>
                         <span v-if="! snapshot.complete" class="badge error">incomplete</span>
+                        <span
+                            v-if="snapshot.instant"
+                            class="badge success"
+                            title="A ready copy is kept, so restoring this state takes a moment"
+                        >
+                            instant restore
+                        </span>
                     </div>
                     <span class="muted small">
                         <Clock class="icon-sm inline" /> {{ relativeTime(snapshot.createdAt) }}

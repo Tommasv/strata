@@ -71,6 +71,7 @@ export type StateSummary = {
     storageDatabase: string
     sizeBytes: number
     tables: StateTable[]
+    instant?: boolean
 }
 
 export type Journal = (step: string, detail: Record<string, unknown>) => void
@@ -126,6 +127,7 @@ export type StateDriver = {
     save: (request: SaveStateRequest, task: StateTask) => Promise<void>
     undoSave: (storage: string) => Promise<void>
     restore: (request: RestoreStateRequest, task: StateTask) => Promise<void>
+    prepare?: (snapshot: StateSummary, isCancelled: () => boolean) => Promise<void>
     undoRestore: (database: string, detail: Record<string, unknown>) => Promise<void>
     drop: (snapshot: StateSummary) => Promise<void>
     compare: (snapshot: StateSummary) => Promise<TableComparison[]>

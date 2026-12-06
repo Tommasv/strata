@@ -14,6 +14,7 @@ const dataDir = process.env.BENCH_DATA_DIR ?? '/datadir'
 const serverPid = process.env.BENCH_SERVER_PID ?? '1'
 const output = process.env.BENCH_OUTPUT ?? '/out/results.json'
 const copyDatabase = `${database}_copy`
+const instantRestoreMiB = Number(process.env.BENCH_INSTANT_MIB ?? 0)
 const clockTicks = 100
 
 type Usage = {
@@ -177,6 +178,7 @@ connections:
       password: ''
       mode: readWrite
       writable: ['${database}']
+instantRestoreMiB: ${instantRestoreMiB}
 `),
     },
     store,
@@ -257,6 +259,23 @@ const restore = (label: string, id: string): Promise<string> => measure(label, a
 
     return String(operation.detail.autoDatabase).replace('__strata_', '')
 })
+
+const waitForReadyCopy = (label: string, id: string): Promise<unknown> => measure(label, async () => {
+    while (true) {
+        const overview = await call<{
+            snapshots: Array<{
+                id: string
+                instant?: boolean
+            }>
+        }>('GET', statesPath)
+
+        if (overview.snapshots.find((item) => item.id === id)?.instant === true) {
+            return
+        }
+
+        await sleep(100)
+    }
+}, 'background copy that makes the next restore of this state instant')
 
 const compare = (label: string, id: string): Promise<Comparison[]> => measure(label, () =>
     call<Comparison[]>('GET', `${statesPath}/${id}/compare`))
@@ -374,15 +393,30 @@ try {
     }
 
     const first = await save('A')
+
+    if (instantRestoreMiB > 0) {
+        await waitForReadyCopy('ready copy of A', first)
+    }
+
     await measure('change data between A and B', async () => {
         await query(connection, `UPDATE \`${database}\`.orders SET status = 'archived' WHERE id % 10 = 0`)
         await query(connection, `DELETE FROM \`${database}\`.events WHERE id % 5 = 0`)
         await query(connection, `DELETE FROM \`${database}\`.order_items WHERE order_id % 7 = 0`)
     }, 'not a state operation; makes B differ from A')
     const second = await save('B')
+
+    if (instantRestoreMiB > 0) {
+        await waitForReadyCopy('ready copy of B', second)
+    }
+
     const comparison = await compare('compare A with current data', first)
     const autoFirst = await restore('restore A', first)
     const autoSecond = await restore('switch to B', second)
+
+    if (instantRestoreMiB > 0) {
+        await waitForReadyCopy('ready copy of A again', first)
+    }
+
     const autoThird = await restore('switch back to A', first)
     const check = await call<Comparison[]>('GET', `${statesPath}/${first}/compare`)
     const mismatches = check.filter((item) => item.savedRows !== item.currentRows || item.schemaChanged)
