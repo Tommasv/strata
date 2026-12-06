@@ -57,10 +57,12 @@ export type Finding = {
     detail: string
     suggestion: Suggestion | null
     rewrite: string | null
+    rewrittenSql: string | null
 }
 
 export type AdvisorContext = {
     engine: EngineKind
+    sql: string
     shape: QueryShape
     explain: ExplainRow[]
     analyze: AnalyzeSummary | null
@@ -70,6 +72,7 @@ export type AdvisorContext = {
 }
 
 export type AdvisorReport = {
+    headline: string | null
     explain: ExplainRow[]
     analyze: AnalyzeSummary | null
     findings: Finding[]

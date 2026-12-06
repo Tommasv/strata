@@ -1,4 +1,4 @@
-import { runRules } from '../../advisor/rules.js'
+import { buildReport } from '../../advisor/rules.js'
 import { analyzeShape, emptyShape } from '../../advisor/shape.js'
 import type { AdvisorReport, AnalyzeSummary, ExplainRow, TableStats } from '../../advisor/types.js'
 import { firstKeyword } from '../../sql.js'
@@ -161,18 +161,14 @@ export const advise = (
             }]
         }))
 
-    return {
+    return buildReport({
+        engine: 'sqlite',
+        sql,
+        shape,
         explain,
         analyze,
-        findings: runRules({
-            engine: 'sqlite',
-            shape,
-            explain,
-            analyze,
-            tables: stats,
-            foreignKeys: foreignKeys.filter((key) => stats.has(key.table)),
-            fullScanThreshold,
-        }),
-        parsed: parsed !== null,
-    }
+        tables: stats,
+        foreignKeys: foreignKeys.filter((key) => stats.has(key.table)),
+        fullScanThreshold,
+    }, parsed !== null)
 }

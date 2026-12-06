@@ -1,4 +1,4 @@
-import { runRules } from '../../advisor/rules.js'
+import { buildReport } from '../../advisor/rules.js'
 import { analyzeShape, emptyShape } from '../../advisor/shape.js'
 import type { Access, AdvisorReport, AnalyzeSummary, ExplainRow, TableStats } from '../../advisor/types.js'
 import { firstKeyword } from '../../sql.js'
@@ -241,20 +241,16 @@ export const advise = async (
 
     const tables = await loadTableStats(client, request.database, names)
 
-    return {
+    return buildReport({
+        engine: 'postgres',
+        sql,
+        shape,
         explain,
         analyze,
-        findings: runRules({
-            engine: 'postgres',
-            shape,
-            explain,
-            analyze,
-            tables,
-            foreignKeys: foreignKeys.filter((key) => tables.has(key.table)),
-            fullScanThreshold,
-        }),
-        parsed: parsed !== null,
-    }
+        tables,
+        foreignKeys: foreignKeys.filter((key) => tables.has(key.table)),
+        fullScanThreshold,
+    }, parsed !== null)
 }
 
 const identifier = '"((?:[^"]|"")+)"'

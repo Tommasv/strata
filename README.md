@@ -73,7 +73,7 @@ STRATA_CONNECTIONS_FILE=./my-connections.local.yaml docker compose up --build st
 | Import and export | Database dump (gzip, zstd or plain), SQL import of any size (uploaded in chunks) with optional anonymization, CSV/JSON/SQL export of tables and results, CSV import |
 | States | Named states per database, restore with confirmation, automatic save before every restore, compare a state with the current data or with another state (tables, added, removed and changed rows), data per git branch, clean-up |
 | Migrations | Doctrine, Nextras, Phinx and Laravel migration logs next to the states, with the state saved before each migration and a way back to it |
-| Advisor | `EXPLAIN` and optional measured run, thirteen rules, index suggestions as statements, trial indexes |
+| Advisor | `EXPLAIN` and optional measured run, thirteen rules ordered by impact with a one-line cause, index suggestions as statements, trial indexes measured before and after, rewritten queries checked for the same rows |
 | Settings | Add, test and change connections (with SSH tunnels), limits and the Claude key in the app; secrets are stored encrypted and changes apply without a restart |
 | Any screen | Works on desktop, tablet and phone: the database list becomes a drawer and dialogs become bottom sheets |
 | Ask AI | Optional: send a description of a query (its tables, relations, indexes, plan and the advisor findings, never row contents) to Claude and talk about how to make it faster, or copy the description as a prompt |
@@ -222,6 +222,21 @@ findings next to each shape; opening a shape shows the full advisor report.
 Index suggestions put equality columns first (ordered by known cardinality), then one range column or the sort
 columns, skip indexes that already exist and estimate the size. "Advise + measure" runs a `SELECT` inside a read-only
 transaction to report the real time and examined rows (in PostgreSQL with `EXPLAIN ANALYZE`).
+
+The report opens with one sentence on the main cause, for example "Examines 1,800,000 rows to return 20: no index on
+orders (status, total)", and lists the findings by severity and then by the rows they read.
+
+"Try this index" creates the suggested index, measures the query before and after (median of up to three read-only
+runs within two seconds) and shows for example "1.84 s → 12 ms, examined 1,800,000 → 20 rows"; "Remove index" drops it
+again. SQLite reports the time only.
+
+Four rules come with the whole query rewritten: `NOT IN (SELECT …)` to `NOT EXISTS`, `OR` across columns to `UNION`, a
+correlated aggregate subquery to a grouped `LEFT JOIN`, and a function around a column to a range. Where a rewrite
+could change more than intended (a subquery on the same table, `UNION` with `ORDER BY` or `LIMIT`), none is offered.
+Note that `NOT EXISTS` differs from `NOT IN` on purpose when the subquery returns `NULL`. "Check that it returns the
+same rows" runs both queries read-only (a single `SELECT` each, up to 100,000 rows) and compares the rows
+as a multiset, and their order when the query has `ORDER BY`. When the results differ, Strata shows the first row that
+only one of them returns and hides the copy button.
 
 ## PostgreSQL
 

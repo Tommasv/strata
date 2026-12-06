@@ -17,9 +17,11 @@ type Finding = {
         estimatedBytes: number | null
     } | null
     rewrite: string | null
+    rewrittenSql: string | null
 }
 
 type Report = {
+    headline: string | null
     explain: Array<{
         table: string
         type: string
@@ -49,6 +51,26 @@ const advise = async (sql: string, analyze = false): Promise<Report> => {
 }
 
 const rules = (report: Report): string[] => report.findings.map((finding) => finding.rule)
+
+const post = (url: string, payload: Record<string, unknown>) => context.app.inject({
+    method: 'POST',
+    url,
+    headers,
+    payload,
+})
+
+const rewritten = async (sql: string, rule: string): Promise<string> =>
+    defined((await advise(sql)).findings.find((finding) => finding.rule === rule)?.rewrittenSql)
+
+const check = async (sql: string, rewrite: string) => {
+    const response = await post(`${base}/advisor/check-rewrite`, {
+        sql,
+        rewrite,
+    })
+    expect(response.statusCode, response.body).toBe(200)
+
+    return response.json()
+}
 
 beforeAll(async () => {
     await createDatabase(database)
@@ -248,5 +270,112 @@ describe('query advisor', () => {
         }>(`SELECT COUNT(*) AS total FROM ${database}.orders`)
 
         expect(after.total).toBe(before.total)
+    })
+
+    it('sums up why a query is slow and puts the largest problem first', async () => {
+        const report = await advise('SELECT * FROM orders WHERE status = \'paid\' AND total > 100 ORDER BY total')
+
+        expect(report.headline).toMatch(/^Reads ~[\d,]+ rows of orders: no index on orders \(status, total\)$/)
+        expect(report.findings[0]).toMatchObject({
+            rule: 'full-table-scan',
+            table: 'orders',
+        })
+        expect((await advise('SELECT id FROM orders WHERE id = 5')).headline).toBeNull()
+    })
+
+    it('measures the query before and after a tried index', async () => {
+        const sql = 'SELECT id, total FROM orders WHERE total = 12.34 ORDER BY customer_id'
+        const suggestion = defined((await advise(sql)).findings.find((finding) => finding.suggestion !== null)
+            ?.suggestion)
+        const tried = await post(`${base}/advisor/try`, {
+            sql,
+            indexSql: suggestion.sql,
+            measure: true,
+        })
+        const result = tried.json()
+
+        expect(tried.statusCode, tried.body).toBe(200)
+        expect(result.measureError).toBeNull()
+        expect(result.before.examinedRows).toBeGreaterThanOrEqual(20000)
+        expect(result.after.examinedRows).toBeLessThan(100)
+        expect(result.after.resultRows).toBe(result.before.resultRows)
+        expect(result.before.runs).toBeGreaterThan(0)
+        expect(result.before.durationMs).toBeGreaterThanOrEqual(0)
+
+        expect((await post(`${base}/advisor/drop-index`, {
+            table: result.table,
+            indexName: result.indexName,
+        })).statusCode).toBe(200)
+    })
+
+    it('rewrites NOT IN as NOT EXISTS and shows when the results differ because of a NULL', async () => {
+        await query(`CREATE TABLE ${database}.blocked (customer_id INT NULL)`)
+        await query(`INSERT INTO ${database}.blocked VALUES (1), (2)`)
+        const sql = 'SELECT id, email FROM customers WHERE id NOT IN (SELECT customer_id FROM blocked) ORDER BY id'
+        const rewrite = await rewritten(sql, 'not-in-subquery')
+
+        expect(rewrite).toBe('SELECT `id`, `email` FROM `customers` WHERE NOT EXISTS (SELECT 1 FROM `blocked` WHERE '
+            + '`blocked`.`customer_id` = `customers`.`id`) ORDER BY `id` ASC')
+        expect(await check(sql, rewrite)).toMatchObject({
+            same: true,
+            sameOrder: true,
+            difference: null,
+            original: {
+                rows: 4998,
+            },
+        })
+
+        await query(`INSERT INTO ${database}.blocked VALUES (NULL)`)
+        const different = await check(sql, rewrite)
+
+        expect(different).toMatchObject({
+            same: false,
+            original: {
+                rows: 0,
+            },
+            rewrite: {
+                rows: 4998,
+            },
+            difference: {
+                query: 'rewrite',
+                columns: ['id', 'email'],
+            },
+        })
+        await query(`DROP TABLE ${database}.blocked`)
+    })
+
+    it('rewrites OR across columns, correlated subqueries and functions on columns with the same rows', async () => {
+        const queries = [
+            ['SELECT id, total FROM orders WHERE status = \'paid\' OR customer_id = 5', 'or-across-columns'],
+            ['SELECT o.id, (SELECT COUNT(*) FROM order_items i WHERE i.order_id = o.id) AS items FROM orders o '
+                + 'WHERE o.customer_id < 50', 'dependent-subquery'],
+            ['SELECT id FROM orders WHERE DATE(created_at) = \'2025-03-01\'', 'function-on-column'],
+        ]
+
+        for (const [sql, rule] of queries) {
+            const result = await check(sql, await rewritten(sql, rule))
+
+            expect(result.same, `${rule}: ${JSON.stringify(result.difference)}`).toBe(true)
+            expect(result.original.rows).toBe(result.rewrite.rows)
+        }
+    })
+
+    it('checks only single SELECT statements and leaves the data alone', async () => {
+        const write = await post(`${base}/advisor/check-rewrite`, {
+            sql: 'SELECT id FROM orders',
+            rewrite: 'DELETE FROM orders',
+        })
+        const two = await post(`${base}/advisor/check-rewrite`, {
+            sql: 'SELECT id FROM orders',
+            rewrite: 'SELECT 1; DELETE FROM orders WHERE id = 1',
+        })
+        const [rows] = await query<{
+            total: number
+        }>(`SELECT COUNT(*) AS total FROM ${database}.orders`)
+
+        expect(write.statusCode, write.body).toBe(400)
+        expect(write.json().error).toBe('The rewritten query must be a single SELECT')
+        expect(two.statusCode, two.body).toBe(400)
+        expect(Number(rows.total)).toBe(20000)
     })
 })

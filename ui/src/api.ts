@@ -240,6 +240,7 @@ export type Finding = {
     detail: string
     suggestion: Suggestion | null
     rewrite: string | null
+    rewrittenSql: string | null
 }
 
 export type ExplainRow = {
@@ -256,6 +257,7 @@ export type ExplainRow = {
 }
 
 export type AdvisorReport = {
+    headline: string | null
     explain: ExplainRow[]
     analyze: {
         durationMs: number
@@ -264,6 +266,31 @@ export type AdvisorReport = {
     } | null
     findings: Finding[]
     parsed: boolean
+}
+
+export type Measurement = {
+    durationMs: number
+    runs: number
+    resultRows: number
+    examinedRows: number | null
+}
+
+export type RewriteCheck = {
+    original: {
+        durationMs: number
+        rows: number
+    }
+    rewrite: {
+        durationMs: number
+        rows: number
+    }
+    same: boolean | null
+    sameOrder: boolean | null
+    difference: {
+        query: 'original' | 'rewrite'
+        columns: string[]
+        values: unknown[]
+    } | null
 }
 
 export type Snapshot = {

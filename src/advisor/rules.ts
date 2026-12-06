@@ -1,8 +1,9 @@
 import type { Column } from '../drivers/types.js'
 import { dayAfter, dropIndexSql, engineName, quoteName, quoteString } from './dialect.js'
 import { coveringIndex, indexSuggestion, suggestIndex } from './indexes.js'
+import { conditionRewrite, joinRewrite, notExistsRewrite, quotedValueRewrite, unionRewrite } from './rewrite.js'
 import type { Predicate } from './shape.js'
-import type { AdvisorContext, ExplainRow, Finding, TableStats } from './types.js'
+import type { AdvisorContext, AdvisorReport, ExplainRow, Finding, TableStats } from './types.js'
 
 type Rule = (context: AdvisorContext) => Finding[]
 
@@ -78,6 +79,7 @@ const fullScan: Rule = (context) => context.explain.flatMap((row): Finding[] => 
                     + 'but add WHERE or LIMIT if the application only needs a part.',
                 suggestion: null,
                 rewrite: null,
+                rewrittenSql: null,
             }]
             : []
     }
@@ -102,6 +104,7 @@ const fullScan: Rule = (context) => context.explain.flatMap((row): Finding[] => 
                 + `${tableScan ? 'every row' : 'the whole index'} and filters afterwards.`,
         suggestion,
         rewrite: null,
+        rewrittenSql: null,
     }]
 })
 
@@ -129,6 +132,7 @@ const joinBuffer: Rule = (context) => context.explain.flatMap((row) => {
             + 'An index on the join column of this table turns it into direct lookups.',
         suggestion,
         rewrite: null,
+        rewrittenSql: null,
     }]
 })
 
@@ -169,6 +173,7 @@ const filesort: Rule = (context) => {
                 + 'with the ORDER BY columns returns rows already sorted and lets LIMIT stop early.',
             suggestion,
             rewrite: null,
+            rewrittenSql: null,
         })
     }
 
@@ -184,6 +189,7 @@ const filesort: Rule = (context) => {
                 + 'without a temporary table.',
             suggestion: findings.length > 0 ? null : suggestion,
             rewrite: null,
+            rewrittenSql: null,
         })
     }
 
@@ -246,6 +252,9 @@ const functionOnColumn: Rule = (context) => context.shape.predicates
                             : 'Rewrite the condition on the bare column, or create an index on the same expression.'),
             suggestion: null,
             rewrite,
+            rewrittenSql: rewrite === null
+                ? null
+                : conditionRewrite(context.sql, context.engine, predicate.column, name, rewrite),
         }]
     })
 
@@ -264,6 +273,7 @@ const leadingWildcard: Rule = (context) => context.shape.predicates
             }[context.engine],
         suggestion: null,
         rewrite: null,
+        rewrittenSql: null,
     }))
 
 const stringNumberMismatch = (context: AdvisorContext, predicate: Predicate): boolean => {
@@ -284,7 +294,11 @@ const typeConversion: Rule = (context) => {
             detail: `${engineName(context.engine)} converts every value of the column to a number before comparing, `
                 + 'so an index on it cannot be used. Quote the value.',
             suggestion: null,
-            rewrite: `${quoteName(context.engine, predicate.column)} = '123'`,
+            rewrite: `${quoteName(context.engine, predicate.column)} = `
+                + quoteString(context.engine, predicate.value ?? '123'),
+            rewrittenSql: predicate.value === null
+                ? null
+                : quotedValueRewrite(context.sql, context.engine, predicate.column),
         }))
 
     for (const join of context.shape.joins) {
@@ -313,6 +327,7 @@ const typeConversion: Rule = (context) => {
                         + 'cannot be used. Align the collations.',
                 suggestion: null,
                 rewrite: null,
+                rewrittenSql: null,
             })
         }
     }
@@ -335,6 +350,7 @@ const orAcrossColumns: Rule = (context) => context.shape.orAcrossColumns
             + 'otherwise split the query into UNION (or UNION ALL) of two indexed queries.',
         suggestion: null,
         rewrite: null,
+        rewrittenSql: unionRewrite(context.sql, context.engine),
     }]
     : []
 
@@ -358,6 +374,7 @@ const selectStar: Rule = (context) => context.shape.selectStar.flatMap((name) =>
                 + 'List the columns you need.',
         suggestion: null,
         rewrite: null,
+        rewrittenSql: null,
     }]
 })
 
@@ -371,6 +388,7 @@ const largeOffset: Rule = (context) => context.shape.offset !== null && context.
             + 'last sort key and continue with WHERE key > last ORDER BY key LIMIT n.',
         suggestion: null,
         rewrite: 'WHERE id > :last_id ORDER BY id LIMIT 50',
+        rewrittenSql: null,
     }]
     : []
 
@@ -391,6 +409,7 @@ const subqueries: Rule = (context) => {
                 + 'Rewrite it as a JOIN or EXISTS with an index on the correlated column.',
             suggestion: null,
             rewrite: null,
+            rewrittenSql: joinRewrite(context.sql, context.engine),
         })
     }
 
@@ -404,6 +423,7 @@ const subqueries: Rule = (context) => {
                 + 'meaning and is usually optimised better.',
             suggestion: null,
             rewrite: 'WHERE NOT EXISTS (SELECT 1 FROM … WHERE …)',
+            rewrittenSql: notExistsRewrite(context.sql, context.engine),
         })
     }
 
@@ -427,6 +447,7 @@ const examinedRatio: Rule = (context) => {
         detail: 'The query reads far more rows than it returns. The findings above show which table to index.',
         suggestion: null,
         rewrite: null,
+        rewrittenSql: null,
     }]
 }
 
@@ -458,6 +479,7 @@ const redundantIndexes: Rule = (context) => {
                         + 'only costs space and slows down writes. Check that no query forces it by name first.',
                     suggestion: null,
                     rewrite: dropIndexSql(context.engine, stats.name, index.name),
+                    rewrittenSql: null,
                 })
             }
         }
@@ -503,6 +525,7 @@ const foreignKeyWithoutIndex: Rule = (context) => {
                     + `${engineName(context.engine)} does not create indexes for foreign keys automatically.`,
             suggestion: indexSuggestion(stats, key.columns, context.engine, `Index on the foreign key ${key.name}`),
             rewrite: null,
+            rewrittenSql: null,
         }]
     })
 }
@@ -530,6 +553,10 @@ const severityOrder = {
     info: 3,
 }
 
+const rowsRead = (context: AdvisorContext, table: string | null): number => Math.max(0, ...context.explain
+    .filter((row) => table !== null && tableOf(context, row)?.name === table)
+    .map((row) => row.actualRows ?? row.rows ?? 0))
+
 export const runRules = (context: AdvisorContext): Finding[] => {
     const findings = rules.flatMap((rule) => rule(context))
     const seen = new Set<string>()
@@ -544,5 +571,44 @@ export const runRules = (context: AdvisorContext): Finding[] => {
         }
     }
 
-    return findings.sort((a, b) => severityOrder[a.severity] - severityOrder[b.severity])
+    return findings.sort((a, b) => severityOrder[a.severity] - severityOrder[b.severity]
+        || rowsRead(context, b.table) - rowsRead(context, a.table))
+}
+
+const sentence = (title: string): string => /^[A-Z][a-z]/.test(title)
+    ? title.charAt(0).toLowerCase() + title.slice(1)
+    : title
+
+export const headlineOf = (context: AdvisorContext, findings: Finding[]): string | null => {
+    const [top] = findings
+
+    if (top === undefined || (top.severity !== 'high' && top.severity !== 'medium')) {
+        return null
+    }
+
+    const cause = top.suggestion === null
+        ? sentence(top.title)
+        : `no index on ${top.suggestion.table} (${top.suggestion.columns.join(', ')})`
+    const rows = rowsRead(context, top.table)
+
+    if (context.analyze !== null) {
+        return `Examines ${context.analyze.examinedRows.toLocaleString('en')} rows to return `
+            + `${context.analyze.resultRows.toLocaleString('en')}: ${cause}`
+    }
+
+    return rows > 0 && top.suggestion !== null
+        ? `Reads ~${rows.toLocaleString('en')} rows of ${top.table}: ${cause}`
+        : top.title
+}
+
+export const buildReport = (context: AdvisorContext, parsed: boolean): AdvisorReport => {
+    const findings = runRules(context)
+
+    return {
+        headline: headlineOf(context, findings),
+        explain: context.explain,
+        analyze: context.analyze,
+        findings,
+        parsed,
+    }
 }

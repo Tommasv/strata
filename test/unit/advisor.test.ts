@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { indexName, suggestIndex } from '../../src/advisor/indexes.js'
-import { runRules } from '../../src/advisor/rules.js'
+import { buildReport, runRules } from '../../src/advisor/rules.js'
 import { analyzeShape } from '../../src/advisor/shape.js'
+import { examinedRowsOf } from '../../src/drivers/mariadb/explain.js'
 import { defined } from '../defined.js'
 import type { ExplainRow, TableStats } from '../../src/advisor/types.js'
 import type { Column, Index } from '../../src/drivers/types.js'
@@ -89,6 +90,7 @@ const advise = (sql: string, explain: ExplainRow[], stats = tables) => {
 
     return runRules({
         engine: 'mariadb',
+        sql,
         shape,
         explain,
         analyze: null,
@@ -253,6 +255,7 @@ describe('rules', () => {
         const shape = defined(analyzeShape(sql, resolve))
         const rules = runRules({
             engine: 'mariadb',
+            sql,
             shape,
             explain: [],
             analyze: null,
@@ -263,6 +266,34 @@ describe('rules', () => {
 
         expect(rules).toContain('implicit-conversion')
         expect(rules).toContain('join-type-mismatch')
+    })
+
+    it('puts the problem that reads the most rows first and sums it up in one sentence', () => {
+        const sql = 'SELECT o.id FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.status = \'paid\' '
+            + 'AND c.country = \'CZ\''
+        const report = buildReport({
+            engine: 'mariadb',
+            sql,
+            shape: defined(analyzeShape(sql, resolve)),
+            explain: [explainRow('customers', 'ALL', '', 5000), explainRow('orders', 'ALL', '', 50000)],
+            analyze: null,
+            tables,
+            foreignKeys: [],
+            fullScanThreshold: 1000,
+        }, true)
+
+        expect(report.findings.slice(0, 2).map((finding) => finding.table)).toEqual(['orders', 'customers'])
+        expect(report.headline).toMatch(/^Reads ~50,000 rows of orders: no index on orders \(status/)
+        expect(buildReport({
+            engine: 'mariadb',
+            sql: 'SELECT id FROM orders WHERE id = 1',
+            shape: defined(analyzeShape('SELECT id FROM orders WHERE id = 1', resolve)),
+            explain: [explainRow('orders', 'const', '', 1)],
+            analyze: null,
+            tables,
+            foreignKeys: [],
+            fullScanThreshold: 1000,
+        }, true).headline).toBeNull()
     })
 
     it('orders findings by severity and removes duplicate suggestions', () => {
@@ -280,5 +311,35 @@ describe('rules', () => {
             'large-offset',
             'select-star',
         ]))
+    })
+})
+
+describe('examined rows of a MariaDB ANALYZE', () => {
+    it('counts the rows read under a filesort and multiplies them by the loops', () => {
+        expect(examinedRowsOf({
+            query_block: {
+                nested_loop: [
+                    {
+                        read_sorted_file: {
+                            r_rows: 0,
+                            filesort: {
+                                table: {
+                                    table_name: 'orders',
+                                    r_loops: 1,
+                                    r_rows: 20100,
+                                },
+                            },
+                        },
+                    },
+                    {
+                        table: {
+                            table_name: 'customers',
+                            r_loops: 20100,
+                            r_rows: 1,
+                        },
+                    },
+                ],
+            },
+        })).toBe(40200)
     })
 })

@@ -22,14 +22,29 @@ const attempt = <T>(dialect: Dialect, work: (database: string) => T): T | null =
     return null
 }
 
-export const parseStatement = (sql: string, dialect: Dialect = 'mysql'): Record<string, unknown> | null =>
+export type ParsedStatement = {
+    ast: Record<string, unknown>
+    database: string
+}
+
+export const parseWithDatabase = (sql: string, dialect: Dialect = 'mysql'): ParsedStatement | null =>
     attempt(dialect, (database) => {
         const ast = parser.astify(sql, {
             database,
         })
 
-        return (Array.isArray(ast) ? ast[0] : ast) as unknown as Record<string, unknown>
+        return {
+            ast: (Array.isArray(ast) ? ast[0] : ast) as unknown as Record<string, unknown>,
+            database,
+        }
     })
+
+export const parseStatement = (sql: string, dialect: Dialect = 'mysql'): Record<string, unknown> | null =>
+    parseWithDatabase(sql, dialect)?.ast ?? null
+
+export const printStatement = (statement: ParsedStatement): string => parser.sqlify(statement.ast as never, {
+    database: statement.database,
+})
 
 export type TableReference = {
     operation: string

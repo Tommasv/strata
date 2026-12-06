@@ -10,6 +10,9 @@
 - Data per git branch: `strata hook <database>` prints a `post-checkout` hook that keeps the data of the branch you
   leave and restores the data of the branch you check out (`strata switch`). The states page shows the branch.
 - Benchmark measured on 1 GB of data instead of extrapolated from 262 MiB.
+- Query advisor: a one-line cause on top and findings ordered by impact; trial indexes measured before and after
+  (time and examined rows, median of read-only runs); four rules give the whole rewritten query and a check that it
+  returns the same rows. MariaDB counts the rows read under a sort and in every loop of a join.
 
 ## 0.1.0 – 2026-12-06
 

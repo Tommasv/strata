@@ -1,6 +1,6 @@
 import type { PoolConnection } from 'mysql2/promise'
 import { analyzeShape, emptyShape } from '../../advisor/shape.js'
-import { runRules } from '../../advisor/rules.js'
+import { buildReport } from '../../advisor/rules.js'
 import type { Access, AdvisorReport, AnalyzeSummary, ExplainRow, TableStats } from '../../advisor/types.js'
 import { firstKeyword, splitStatements } from '../../sql.js'
 import { InvalidRequestError } from './browse.js'
@@ -77,6 +77,23 @@ export const explainQuery = async (
     sql: string,
 ): Promise<ExplainRow[]> => (await select<RawExplain>(connection, `EXPLAIN ${sql}`)).map(mapExplain)
 
+export const examinedRowsOf = (node: unknown): number => {
+    if (Array.isArray(node)) {
+        return node.reduce((sum: number, item) => sum + examinedRowsOf(item), 0)
+    }
+
+    if (node === null || typeof node !== 'object') {
+        return 0
+    }
+
+    const record = node as Record<string, unknown>
+    const own = typeof record.table_name === 'string' && typeof record.r_rows === 'number'
+        ? record.r_rows * (typeof record.r_loops === 'number' ? record.r_loops : 1)
+        : 0
+
+    return own + Object.values(record).reduce((sum: number, value) => sum + examinedRowsOf(value), 0)
+}
+
 const measure = async (connection: PoolConnection, sql: string): Promise<AnalyzeSummary> => {
     const started = performance.now()
     let resultRows = 0
@@ -89,12 +106,14 @@ const measure = async (connection: PoolConnection, sql: string): Promise<Analyze
             .on('end', () => resolve())
     })
     const durationMs = Math.round(performance.now() - started)
-    const analyzed = (await select<RawExplain>(connection, `ANALYZE ${sql}`)).map(mapExplain)
+    const [analyzed] = await select<{
+        ANALYZE: string
+    }>(connection, `ANALYZE FORMAT=JSON ${sql}`)
 
     return {
         durationMs,
         resultRows,
-        examinedRows: Math.round(analyzed.reduce((sum, row) => sum + (row.actualRows ?? 0), 0)),
+        examinedRows: Math.round(examinedRowsOf(JSON.parse(analyzed.ANALYZE))),
     }
 }
 
@@ -156,19 +175,15 @@ export const advise = async (
         ])
         const tables = await loadTableStats(client, request.database, names)
 
-        return {
+        return buildReport({
+            engine: 'mariadb',
+            sql,
+            shape,
             explain,
             analyze,
-            findings: runRules({
-                engine: 'mariadb',
-                shape,
-                explain,
-                analyze,
-                tables,
-                foreignKeys: [],
-                fullScanThreshold,
-            }),
-            parsed: parsed !== null,
-        }
+            tables,
+            foreignKeys: [],
+            fullScanThreshold,
+        }, parsed !== null)
     })
 }

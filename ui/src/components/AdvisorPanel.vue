@@ -9,12 +9,24 @@ import {
     Gauge,
     Lightbulb,
     ListTree,
+    LoaderCircle,
+    ShieldCheck,
     Trash2,
+    TriangleAlert,
 } from 'lucide-vue-next'
 import { computed, ref } from 'vue'
-import { post, type AdvisorReport, type ExplainRow, type Finding, type Suggestion } from '../api'
+import {
+    post,
+    type AdvisorReport,
+    type CellValue,
+    type ExplainRow,
+    type Finding,
+    type Measurement,
+    type RewriteCheck,
+    type Suggestion,
+} from '../api'
 import { askConfirmation } from '../confirm'
-import { bytes, count } from '../format'
+import { bytes, cell, count } from '../format'
 
 const props = defineProps<{
     report: AdvisorReport
@@ -27,9 +39,16 @@ type Trial = {
     table: string
     indexName: string
     report: AdvisorReport
+    before: Measurement | null
+    after: Measurement | null
+    measureError: string | null
 }
 
 const trial = ref<Trial | null>(null)
+const trying = ref(false)
+const checks = ref<Record<number, RewriteCheck | 'running' | {
+    error: string
+}>>({})
 const error = ref<string | null>(null)
 const copied = ref<string | null>(null)
 const open = ref(new Set(props.report.findings.map((finding, index) => finding.severity === 'high' ? index : -1)))
@@ -75,7 +94,91 @@ const hint = (finding: Finding): string => {
         return `Fix: add index ${finding.suggestion.indexName}`
     }
 
+    if (finding.rewrittenSql !== null) {
+        return 'Fix: rewrite the query'
+    }
+
     return finding.rewrite !== null ? 'Fix: rewrite the condition' : finding.detail.split('. ')[0]
+}
+
+const duration = (milliseconds: number): string => {
+    if (milliseconds < 1) {
+        return '< 1 ms'
+    }
+
+    return milliseconds >= 1000 ? `${(milliseconds / 1000).toFixed(2)} s` : `${milliseconds} ms`
+}
+
+const speedup = (before: number, after: number): {
+    text: string
+    tone: string
+} => {
+    if (before < 5 && after < 5) {
+        return {
+            text: 'both under 5 ms',
+            tone: '',
+        }
+    }
+
+    if (before <= after) {
+        return {
+            text: 'not faster',
+            tone: 'warning',
+        }
+    }
+
+    const factor = before / Math.max(after, 1)
+
+    return {
+        text: factor >= 10 ? `${Math.round(factor)}× faster` : `${factor.toFixed(1)}× faster`,
+        tone: 'success',
+    }
+}
+
+const checkRewrite = async (index: number, rewrite: string) => {
+    checks.value = {
+        ...checks.value,
+        [index]: 'running',
+    }
+
+    try {
+        const result = await post<RewriteCheck>(`${props.root}/advisor/check-rewrite`, {
+            sql: props.sql,
+            rewrite,
+        })
+        checks.value = {
+            ...checks.value,
+            [index]: result,
+        }
+    } catch (failure) {
+        checks.value = {
+            ...checks.value,
+            [index]: {
+                error: (failure as Error).message,
+            },
+        }
+    }
+}
+
+const checkOf = (index: number): RewriteCheck | null => {
+    const check = checks.value[index]
+
+    return check === undefined || check === 'running' || 'error' in check ? null : check
+}
+
+const differenceText = (index: number): string => {
+    const difference = checkOf(index)?.difference
+
+    return difference === null || difference === undefined
+        ? ''
+        : difference.columns.map((column, position) => `${column} = ${cell(difference.values[position] as CellValue)}`)
+            .join(', ')
+}
+
+const checkError = (index: number): string | null => {
+    const check = checks.value[index]
+
+    return check !== undefined && check !== 'running' && 'error' in check ? check.error : null
 }
 
 const copy = async (text: string) => {
@@ -90,8 +193,9 @@ const tryIndex = async (suggestion: Suggestion) => {
     error.value = null
     const answer = await askConfirmation({
         title: `Try ${suggestion.indexName}?`,
-        message: `Strata creates the index on ${suggestion.table}, explains the query again and shows the new plan. `
-            + 'You can remove the index again with one click.',
+        message: `Strata runs the query (read-only, if it is a SELECT), creates the index on ${suggestion.table}, `
+            + 'runs it again and shows how much faster it got and the new plan. You can remove the index again with '
+            + 'one click.',
         code: suggestion.sql,
         action: 'Create and compare',
     })
@@ -100,13 +204,18 @@ const tryIndex = async (suggestion: Suggestion) => {
         return
     }
 
+    trying.value = true
+
     try {
         trial.value = await post<Trial>(`${props.root}/advisor/try`, {
             sql: props.sql,
             indexSql: suggestion.sql,
+            measure: true,
         })
     } catch (failure) {
         error.value = (failure as Error).message
+    } finally {
+        trying.value = false
     }
 }
 
@@ -143,7 +252,7 @@ const accessClass = (access: ExplainRow['access']): string => {
                 <Gauge class="icon" />
             </span>
             <div class="summary-text">
-                <strong>{{ verdict }}</strong>
+                <strong>{{ report.headline ?? verdict }}</strong>
                 <span class="muted small">
                     <template v-if="report.analyze">
                         Ran in {{ report.analyze.durationMs }} ms · returned {{ count(report.analyze.resultRows) }}
@@ -182,7 +291,72 @@ const accessClass = (access: ExplainRow['access']): string => {
                         <Lightbulb class="icon" />
                         <div class="fix-body">
                             <strong>How to fix</strong>
-                            <template v-if="finding.rewrite">
+                            <template v-if="finding.rewrittenSql">
+                                <span class="muted small">Rewritten query</span>
+                                <div class="code-row">
+                                    <code class="code-block mono">{{ finding.rewrittenSql }}</code>
+                                    <button
+                                        v-if="checkOf(index)?.same !== false"
+                                        class="btn ghost icon-only"
+                                        title="Copy"
+                                        @click="copy(finding.rewrittenSql)"
+                                    >
+                                        <Check v-if="copied === finding.rewrittenSql" class="icon-sm" />
+                                        <Copy v-else class="icon-sm" />
+                                    </button>
+                                </div>
+                                <div class="check-row">
+                                    <button
+                                        class="btn"
+                                        :disabled="checks[index] === 'running'"
+                                        title="Runs both queries read-only and compares their rows"
+                                        @click="checkRewrite(index, finding.rewrittenSql)"
+                                    >
+                                        <LoaderCircle v-if="checks[index] === 'running'" class="icon-sm spinning" />
+                                        <ShieldCheck v-else class="icon-sm" />Check that it returns the same rows
+                                    </button>
+                                </div>
+                                <div v-if="checkError(index)" class="callout error">{{ checkError(index) }}</div>
+                                <div
+                                    v-if="checkOf(index)"
+                                    class="callout"
+                                    :class="checkOf(index)?.same === false ? 'error' : checkOf(index)?.same ? 'success'
+                                        : 'warning'"
+                                >
+                                    <CircleCheck v-if="checkOf(index)?.same" class="icon" />
+                                    <TriangleAlert v-else class="icon" />
+                                    <div class="fix-body">
+                                        <strong v-if="checkOf(index)?.same === true">
+                                            Same {{ count(checkOf(index)?.original.rows ?? 0) }} rows<template
+                                                v-if="checkOf(index)?.sameOrder === false"
+                                            >, in a different order</template>
+                                        </strong>
+                                        <strong v-else-if="checkOf(index)?.same === false">
+                                            Different results; do not use this rewrite
+                                        </strong>
+                                        <strong v-else>
+                                            Too many rows to compare (more than 100,000)
+                                        </strong>
+                                        <span class="small">
+                                            Original {{ duration(checkOf(index)?.original.durationMs ?? 0) }}
+                                            ({{ count(checkOf(index)?.original.rows ?? 0) }} rows) → rewrite
+                                            {{ duration(checkOf(index)?.rewrite.durationMs ?? 0) }}
+                                            ({{ count(checkOf(index)?.rewrite.rows ?? 0) }} rows)
+                                        </span>
+                                        <template v-if="checkOf(index)?.difference">
+                                            <span class="small">
+                                                First row that only the
+                                                {{ checkOf(index)?.difference?.query === 'original' ? 'original'
+                                                    : 'rewrite' }} returns:
+                                            </span>
+                                            <code class="code-block mono difference">{{
+                                                differenceText(index)
+                                            }}</code>
+                                        </template>
+                                    </div>
+                                </div>
+                            </template>
+                            <template v-else-if="finding.rewrite">
                                 <span class="muted small">Rewrite the condition</span>
                                 <div class="code-row">
                                     <code class="code-block mono">{{ finding.rewrite }}</code>
@@ -211,8 +385,9 @@ const accessClass = (access: ExplainRow['access']): string => {
                                     </button>
                                 </div>
                                 <div v-if="writable">
-                                    <button class="btn" @click="tryIndex(finding.suggestion)">
-                                        <FlaskConical class="icon-sm" />Try this index
+                                    <button class="btn" :disabled="trying" @click="tryIndex(finding.suggestion)">
+                                        <LoaderCircle v-if="trying" class="icon-sm spinning" />
+                                        <FlaskConical v-else class="icon-sm" />Try this index
                                     </button>
                                 </div>
                             </template>
@@ -235,6 +410,34 @@ const accessClass = (access: ExplainRow['access']): string => {
                 <span class="spacer" />
                 <button class="btn danger" @click="removeTrial"><Trash2 class="icon-sm" />Remove index</button>
                 <button class="btn primary" @click="trial = null"><Check class="icon-sm" />Keep index</button>
+            </div>
+            <div v-if="trial.before && trial.after" class="measured">
+                <div class="measure">
+                    <span class="muted small">Without the index</span>
+                    <strong>{{ duration(trial.before.durationMs) }}</strong>
+                    <span v-if="trial.before.examinedRows !== null" class="muted small">
+                        examined {{ count(trial.before.examinedRows) }} rows
+                    </span>
+                </div>
+                <span class="arrow faint">→</span>
+                <div class="measure">
+                    <span class="muted small">With {{ trial.indexName }}</span>
+                    <strong>{{ duration(trial.after.durationMs) }}</strong>
+                    <span v-if="trial.after.examinedRows !== null" class="muted small">
+                        examined {{ count(trial.after.examinedRows) }} rows
+                    </span>
+                </div>
+                <span class="spacer" />
+                <span class="badge" :class="speedup(trial.before.durationMs, trial.after.durationMs).tone">
+                    {{ speedup(trial.before.durationMs, trial.after.durationMs).text }}
+                </span>
+                <span class="muted small runs">median of {{ trial.after.runs }} run(s), read-only</span>
+            </div>
+            <div v-else-if="trial.measureError" class="callout warning trial-note">
+                The query could not be measured: {{ trial.measureError }}
+            </div>
+            <div v-else class="muted small trial-note">
+                Only a SELECT is run to measure it; for this statement only the plan is compared.
             </div>
             <table class="data-table">
                 <thead>
@@ -408,6 +611,53 @@ const accessClass = (access: ExplainRow['access']): string => {
     background: var(--surface);
 }
 
+.check-row {
+    display: flex;
+    gap: 8px;
+}
+
+.difference {
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.measured {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 14px;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--border);
+}
+
+.measure {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.measure strong {
+    font-size: 18px;
+}
+
+.arrow {
+    font-size: 18px;
+}
+
+.trial-note {
+    margin: 12px 16px;
+}
+
+.spinning {
+    animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+    to {
+        transform: rotate(360deg);
+    }
+}
+
 @media (width <= 900px) {
     .finding-hint {
         display: none;
@@ -415,6 +665,12 @@ const accessClass = (access: ExplainRow['access']): string => {
 
     .finding-body {
         padding-left: 14px;
+    }
+}
+
+@media (width <= 600px) {
+    .measured .arrow {
+        display: none;
     }
 }
 </style>

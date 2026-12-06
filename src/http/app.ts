@@ -28,6 +28,7 @@ import {
     tokenHash,
     type Viewer,
 } from '../auth.js'
+import { checkRewrite, measureQuery, type Measured } from '../advisor/trial.js'
 import { askClaude, type ChatTurn } from '../ai/assistant.js'
 import { buildContext } from '../ai/context.js'
 import type { Config, ConnectionConfig } from '../config.js'
@@ -1100,23 +1101,63 @@ export const createApp = (options: AppOptions): {
         Body: {
             sql: string
             indexSql: string
+            measure?: boolean
         }
     }>(
         '/api/c/:connection/db/:database/advisor/try',
         async (request) => {
             const client = await databaseFor(request.params)
             assertWritable(client.config, request.params.database)
+            const query = {
+                database: request.params.database,
+                sql: String(request.body.sql ?? ''),
+            }
+            let measureError: string | null = null
+            const explainOnly = async (): Promise<Measured> => ({
+                report: await client.advise({
+                    ...query,
+                    analyze: false,
+                }, config.queryTimeoutSeconds, config.fullScanThreshold),
+                measurement: null,
+            })
+            const measured = async (): Promise<Measured> => {
+                if (request.body.measure !== true || measureError !== null) {
+                    return explainOnly()
+                }
+
+                try {
+                    return await measureQuery(client, query, config.queryTimeoutSeconds, config.fullScanThreshold)
+                } catch (failure) {
+                    measureError = (failure as Error).message
+
+                    return explainOnly()
+                }
+            }
+
+            const before = await measured()
             const tried = await client.tryIndex(request.params.database, String(request.body.indexSql ?? ''))
+            const after = await measured()
 
             return {
                 ...tried,
-                report: await client.advise({
-                    database: request.params.database,
-                    sql: String(request.body.sql ?? ''),
-                    analyze: false,
-                }, config.queryTimeoutSeconds, config.fullScanThreshold),
+                report: after.report,
+                before: before.measurement,
+                after: after.measurement,
+                measureError,
             }
         },
+    )
+
+    app.post<{
+        Params: DatabaseParams
+        Body: {
+            sql: string
+            rewrite: string
+        }
+    }>(
+        '/api/c/:connection/db/:database/advisor/check-rewrite',
+        async (request) => checkRewrite(await databaseFor(request.params), request.params.database,
+            String(request.body.sql ?? ''), String(request.body.rewrite ?? ''), config.queryTimeoutSeconds),
     )
 
     app.post<{

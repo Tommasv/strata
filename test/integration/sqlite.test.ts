@@ -860,4 +860,36 @@ describe('SQLite advisor', () => {
         expect(tried.statusCode, tried.body).toBe(200)
         expect(tried.json().report.explain[0].access).toBe('lookup')
     })
+
+    it('measures only the time of a tried index and checks a rewritten query', async () => {
+        const query = 'SELECT id FROM orders WHERE total = 12.34'
+        const scan = ((await post(`${base}/advisor`, {
+            sql: query,
+        })).json().findings as Finding[]).find((finding) => finding.rule === 'full-table-scan')
+        const tried = (await post(`${base}/advisor/try`, {
+            sql: query,
+            indexSql: scan?.suggestion?.sql,
+            measure: true,
+        })).json()
+
+        expect(tried.measureError).toBeNull()
+        expect(tried.before.examinedRows).toBeNull()
+        expect(tried.after.durationMs).toBeGreaterThanOrEqual(0)
+
+        const union = 'SELECT id, total FROM orders WHERE status = \'paid\' OR customer_id = 5'
+        const rewrite = ((await post(`${base}/advisor`, {
+            sql: union,
+        })).json().findings as Array<Finding & {
+            rewrittenSql: string | null
+        }>).find((finding) => finding.rule === 'or-across-columns')?.rewrittenSql
+        const checked = (await post(`${base}/advisor/check-rewrite`, {
+            sql: union,
+            rewrite,
+        })).json()
+
+        expect(rewrite).toBe('SELECT "id", "total" FROM "orders" WHERE "status" = \'paid\' UNION SELECT "id", "total" '
+            + 'FROM "orders" WHERE "customer_id" = 5')
+        expect(checked.same).toBe(true)
+        expect(checked.original.rows).toBeGreaterThan(0)
+    })
 })

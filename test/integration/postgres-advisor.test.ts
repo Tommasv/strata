@@ -31,6 +31,7 @@ type Report = {
             sql: string
             indexName: string
         } | null
+        rewrittenSql: string | null
     }>
     parsed: boolean
 }
@@ -173,5 +174,57 @@ describe('PostgreSQL advisor', () => {
         expect(placeholder.json().error).toContain('$1 placeholders')
         expect(several.json().error).toContain('exactly one statement')
         expect(ddl.statusCode).toBe(400)
+    })
+
+    it('measures a tried index before and after', async () => {
+        const sql = 'SELECT id, total FROM orders WHERE reference = \'R00000042\''
+        const tried = await post(`${base}/advisor/try`, {
+            sql,
+            indexSql: 'CREATE INDEX "idx_orders_reference" ON "public"."orders" ("reference");',
+            measure: true,
+        })
+        const result = tried.json()
+
+        expect(tried.statusCode, tried.body).toBe(200)
+        expect(result.measureError).toBeNull()
+        expect(result.before.examinedRows).toBe(20000)
+        expect(result.after.examinedRows).toBe(1)
+        expect(result.after.resultRows).toBe(1)
+        expect((await post(`${base}/advisor/drop-index`, {
+            table: 'orders',
+            indexName: 'idx_orders_reference',
+        })).statusCode).toBe(200)
+    })
+
+    it('rewrites NOT IN as NOT EXISTS and finds the different rows when the subquery returns NULL', async () => {
+        await pgQuery('CREATE TABLE blocked (customer_id integer NULL)', [], database)
+        await pgQuery('INSERT INTO blocked VALUES (1), (2)', [], database)
+        const sql = 'SELECT id FROM customers WHERE id NOT IN (SELECT customer_id FROM blocked)'
+        const rewrite = defined(finding(await advise(sql), 'not-in-subquery').rewrittenSql)
+        const check = async () => (await post(`${base}/advisor/check-rewrite`, {
+            sql,
+            rewrite,
+        })).json()
+
+        expect(rewrite).toBe('SELECT "id" FROM "customers" WHERE NOT EXISTS (SELECT 1 FROM "blocked" WHERE '
+            + '"blocked"."customer_id" = "customers"."id")')
+        expect(await check()).toMatchObject({
+            same: true,
+            sameOrder: null,
+        })
+
+        await pgQuery('INSERT INTO blocked VALUES (NULL)', [], database)
+
+        expect(await check()).toMatchObject({
+            same: false,
+            original: {
+                rows: 0,
+            },
+            difference: {
+                query: 'rewrite',
+                columns: ['id'],
+            },
+        })
+        await pgQuery('DROP TABLE blocked', [], database)
     })
 })
