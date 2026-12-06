@@ -117,6 +117,13 @@ const schema = `
         updated_at TEXT NOT NULL,
         PRIMARY KEY (owner, connection_id)
     );
+    CREATE TABLE IF NOT EXISTS branches (
+        connection_id TEXT NOT NULL,
+        database_name TEXT NOT NULL,
+        branch TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (connection_id, database_name)
+    );
 `
 
 const mapHistory = (row: HistoryRow): HistoryEntry => ({
@@ -268,6 +275,21 @@ export const createStore = (path: string) => {
                 ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
             `).run(key, JSON.stringify(value), now())
         },
+        readBranch: (connectionId: string, database: string): string | null => {
+            const row = db.prepare('SELECT branch FROM branches WHERE connection_id = ? AND database_name = ?')
+                .get(connectionId, database) as {
+                    branch: string
+                } | undefined
+
+            return row === undefined ? null : row.branch
+        },
+        writeBranch: (connectionId: string, database: string, branch: string): void => {
+            db.prepare(`
+                INSERT INTO branches (connection_id, database_name, branch, updated_at) VALUES (?, ?, ?, ?)
+                ON CONFLICT (connection_id, database_name) DO UPDATE SET
+                    branch = excluded.branch, updated_at = excluded.updated_at
+            `).run(connectionId, database, branch, now())
+        },
         listConnections: (): unknown[] => {
             const rows = db.prepare('SELECT data FROM connections ORDER BY created_at, id').all() as Array<{
                 data: string
@@ -284,6 +306,7 @@ export const createStore = (path: string) => {
         deleteConnection: (id: string): void => {
             db.prepare('DELETE FROM connections WHERE id = ?').run(id)
             db.prepare('DELETE FROM sidebar_layouts WHERE connection_id = ?').run(id)
+            db.prepare('DELETE FROM branches WHERE connection_id = ?').run(id)
         },
         readSidebar: (owner: string, connectionId: string): SidebarLayout => {
             const query = db.prepare('SELECT data FROM sidebar_layouts WHERE owner = ? AND connection_id = ?')

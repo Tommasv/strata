@@ -309,7 +309,7 @@ export const createStates = (client: PgClient): StateDriver => ({
             id: request.autoId,
             name: request.autoName,
             note: '',
-            kind: 'auto',
+            kind: request.autoKind,
             sourceDatabase: request.database,
             createdAt: new Date().toISOString(),
             complete: true,

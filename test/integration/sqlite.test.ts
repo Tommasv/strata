@@ -738,6 +738,47 @@ describe('SQLite states and transfer', () => {
         expect(states.some((item) => item.kind === 'auto')).toBe(true)
     })
 
+    it('switches the data with the git branch', async () => {
+        const switchTo = async (branch: string): Promise<string> => {
+            const response = await post(`${base}/branch`, {
+                branch,
+                confirmText: database,
+            })
+            expect(response.statusCode, response.body).toBe(200)
+            const result = response.json()
+
+            if (result.operationId !== null) {
+                expect((await context.snapshots.wait(result.operationId)).error).toBeNull()
+            }
+
+            return result.action
+        }
+
+        const settings = total('settings')
+
+        expect(await switchTo('master')).toBe('recorded')
+        expect(await switchTo('feature')).toBe('saved')
+
+        const deleted = await post(`${base}/query`, {
+            sql: 'DELETE FROM settings',
+            confirmed: true,
+            confirmText: database,
+        })
+
+        expect(deleted.statusCode, deleted.body).toBe(200)
+
+        expect(await switchTo('master')).toBe('restored')
+        expect(total('settings')).toBe(settings)
+        expect(await switchTo('feature')).toBe('restored')
+        expect(total('settings')).toBe(0)
+
+        const states = (await get(`${base}/snapshots`)).json().snapshots as Array<Named & {
+            kind: string
+        }>
+
+        expect(states.filter((item) => item.kind === 'branch').map((item) => item.name)).toEqual(['master'])
+    })
+
     it('exports, dumps and imports', async () => {
         const csv = await get(`${base}/tables/settings/export?format=csv`)
         const dump = await get(`${base}/export?compression=gzip`)

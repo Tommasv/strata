@@ -343,4 +343,37 @@ describe('PostgreSQL saved states', () => {
         expect(await pgDatabases(first.storageDatabase)).toEqual([])
         expect((await overview(renamed)).snapshots).toHaveLength(1)
     })
+
+    it('switches the data with the git branch', async () => {
+        const switchTo = async (branch: string): Promise<string> => {
+            const response = await post(`/api/c/pg/db/${renamed}/branch`, {
+                branch,
+                confirmText: renamed,
+            })
+            expect(response.statusCode, response.body).toBe(200)
+            const result = response.json()
+
+            if (result.operationId !== null) {
+                expect((await finish(result.operationId)).error).toBeNull()
+            }
+
+            return result.action
+        }
+
+        const items = await count('order_items', renamed)
+
+        expect(await switchTo('master')).toBe('recorded')
+        expect(await switchTo('feature')).toBe('saved')
+
+        await pgQuery('DELETE FROM order_items WHERE order_id > 19000', [], renamed)
+        const changed = await count('order_items', renamed)
+
+        expect(await switchTo('master')).toBe('restored')
+        expect(await count('order_items', renamed)).toBe(items)
+        expect(await switchTo('feature')).toBe('restored')
+        expect(await count('order_items', renamed)).toBe(changed)
+        expect(changed).toBeLessThan(items)
+        expect((await overview(renamed)).snapshots.filter((item) => item.kind === 'branch').map((item) => item.name))
+            .toEqual(['master'])
+    })
 })

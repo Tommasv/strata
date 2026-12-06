@@ -1360,6 +1360,19 @@ export const createApp = (options: AppOptions): {
     )
 
     app.post<{
+        Params: DatabaseParams
+        Body: {
+            branch?: string
+            from?: string
+            confirmText?: string
+        }
+    }>(
+        '/api/c/:connection/db/:database/branch',
+        async (request) => snapshots.switchBranch(await databaseFor(request.params), request.params.database,
+            String(request.body?.branch ?? ''), request.body?.from?.trim() || null, request.body?.confirmText),
+    )
+
+    app.post<{
         Params: DatabaseParams & {
             id: string
         }

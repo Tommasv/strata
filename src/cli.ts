@@ -33,12 +33,18 @@ Commands:
   states <database>                 List saved states of a database
   save <database> [name]            Save the current state and wait until it is done
   restore <database> <state>        Restore a state (id or name); needs --confirm <database>
+  switch <database> <branch>        Keep the data of the current git branch and switch to the data of
+                                    <branch>; needs --confirm <database>
+  hook <database>...                Print a git post-checkout hook that runs switch for the databases
   hash-password                     Read a password and print its hash for the users list
 
 Options:
   -c, --connection <id>             Connection id (default: the first one)
   --confirm <database>              Repeat the database name to confirm a restore
   --note <text>                     Note stored with a saved state
+  --from <branch>                   Branch that was checked out before, for switch when Strata does not
+                                    know it yet
+  --container <name>                Container that runs Strata, for hook (default: strata)
   -h, --help                        Show this help`
 
 const megabytes = (bytes: number): string => `${(bytes / 1024 / 1024).toFixed(1)} MB`
@@ -81,6 +87,12 @@ export const run = async (argv: string[], api: Api, print: (line: string) => voi
             note: {
                 type: 'string',
             },
+            container: {
+                type: 'string',
+            },
+            from: {
+                type: 'string',
+            },
             help: {
                 type: 'boolean',
                 short: 'h',
@@ -91,6 +103,16 @@ export const run = async (argv: string[], api: Api, print: (line: string) => voi
 
     if (values.help === true || command === undefined) {
         print(usage)
+
+        return
+    }
+
+    if (command === 'hook') {
+        if (database === undefined) {
+            throw new CliError('Name the databases the hook switches')
+        }
+
+        print(hookScript(positionals.slice(1), values.container ?? 'strata', values.connection ?? null))
 
         return
     }
@@ -201,7 +223,77 @@ export const run = async (argv: string[], api: Api, print: (line: string) => voi
         return
     }
 
+    if (command === 'switch') {
+        if (argument === undefined) {
+            throw new CliError('Missing the branch to switch to')
+        }
+
+        if (argument.trim() === '') {
+            print('No branch is checked out; nothing to switch')
+
+            return
+        }
+
+        const response = await api('POST', `${base}/branch`, {
+            branch: argument,
+            from: values.from,
+            confirmText: values.confirm,
+        }) as {
+            branch: string
+            previous: string | null
+            action: 'unchanged' | 'recorded' | 'saved' | 'restored'
+            operationId: string | null
+        }
+
+        if (response.operationId !== null) {
+            print(response.action === 'restored'
+                ? `Switching ${database} from branch ${response.previous ?? '(unknown)'} to ${response.branch}`
+                : `Keeping the data of branch ${response.previous ?? ''}`)
+            const result = await waitFor(api, response.operationId, print)
+
+            if (result.state !== 'done') {
+                throw new CliError(`Switching failed: ${result.error ?? result.state}`)
+            }
+        }
+
+        print({
+            unchanged: `${database} is already on branch ${response.branch}`,
+            recorded: `${database} is on branch ${response.branch}; its data is kept when you switch to another branch`,
+            saved: `${database} keeps its current data on branch ${response.branch}; the data of branch `
+                + `${response.previous ?? ''} is saved`,
+            restored: `${database} has the data of branch ${response.branch}; the data of branch `
+                + `${response.previous ?? '(unknown)'} is saved`,
+        }[response.action])
+
+        return
+    }
+
     throw new CliError(`Unknown command ${command}\n\n${usage}`)
+}
+
+const shellQuote = (value: string): string => `'${value.replaceAll('\'', '\'\\\'\'')}'`
+
+export const hookScript = (databases: string[], container: string, connection: string | null): string => {
+    const options = connection === null ? '' : ` --connection ${shellQuote(connection)}`
+    const lines = databases.map((database) => {
+        const name = shellQuote(database)
+        const failed = shellQuote(`Strata did not switch ${database}`)
+
+        return `docker exec ${shellQuote(container)} strata switch ${name} "$branch" --from "$from"${options}`
+            + ` --confirm ${name} || echo ${failed} >&2`
+    })
+
+    return [
+        '#!/bin/sh',
+        '# Switches the Strata database states with the git branch.',
+        '[ "$3" = 1 ] || exit 0',
+        'branch=$(git branch --show-current)',
+        '[ -n "$branch" ] || exit 0',
+        'from=$(git rev-parse --abbrev-ref \'@{-1}\' 2>/dev/null)',
+        'git show-ref --verify --quiet "refs/heads/$from" || from=\'\'',
+        ...lines,
+        'exit 0',
+    ].join('\n')
 }
 
 const httpApi = (origin: string, cookie: string | null): Api => async (method, path, body) => {

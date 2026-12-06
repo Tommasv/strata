@@ -71,7 +71,7 @@ STRATA_CONNECTIONS_FILE=./my-connections.local.yaml docker compose up --build st
 | Search | Find a value in every table of a database, with a row limit and a timeout per table |
 | Query editor | SQL editor with completion, multiple statements, history with search and favourites, results as a table or a bar or line chart |
 | Import and export | Database dump (gzip, zstd or plain), SQL import of any size (uploaded in chunks) with optional anonymization, CSV/JSON/SQL export of tables and results, CSV import |
-| States | Named states per database, restore with confirmation, automatic save before every restore, compare a state with the current data or with another state (tables, added, removed and changed rows), clean-up |
+| States | Named states per database, restore with confirmation, automatic save before every restore, compare a state with the current data or with another state (tables, added, removed and changed rows), data per git branch, clean-up |
 | Migrations | Doctrine, Nextras, Phinx and Laravel migration logs next to the states, with the state saved before each migration and a way back to it |
 | Advisor | `EXPLAIN` and optional measured run, thirteen rules, index suggestions as statements, trial indexes |
 | Settings | Add, test and change connections (with SSH tunnels), limits and the Claude key in the app; secrets are stored encrypted and changes apply without a restart |
@@ -135,6 +135,30 @@ docker exec strata strata databases
 `--connection <id>` picks a connection (default: the first one). `save` waits until the state is complete and exits
 with a non-zero code when saving fails, so `strata save shop && ./migrate` only migrates with a saved state. Restoring
 needs the database name in `--confirm`.
+
+#### Data per git branch
+
+A branch with other migrations needs other tables. Strata can keep the data of each git branch and swap it in when you
+check the branch out. Install a git hook in your project once:
+
+```bash
+docker exec strata strata hook shop > .git/hooks/post-checkout && chmod +x .git/hooks/post-checkout
+```
+
+After that, every `git checkout` or `git switch` of a branch runs
+`strata switch shop <branch> --from <previous branch> --confirm shop`:
+
+- The data of the branch you leave is kept as a state of kind *branch*, named after the branch.
+- If the branch you check out has such a state, it is restored. With a ready copy (MariaDB) that takes well under a
+  second.
+- A new branch keeps the data it starts from.
+
+There is one state per branch: the next switch replaces it. Checking out a single file, a detached HEAD or a rebase
+leaves the data as it is. The states page shows the branch the database is on. Branch states only work on connections
+with the `local` environment.
+
+`strata hook` takes more databases (`strata hook shop shop_test`), `--connection <id>` and `--container <name>` if the
+container is not called `strata`. Delete the states of deleted branches on the states page.
 
 ### Anonymized copies
 

@@ -64,7 +64,7 @@ export type StateSummary = {
     id: string
     name: string
     note: string
-    kind: 'manual' | 'auto'
+    kind: 'manual' | 'auto' | 'branch'
     sourceDatabase: string
     createdAt: string
     complete: boolean
@@ -97,6 +97,7 @@ export type RestoreStateRequest = {
     snapshot: StateSummary
     autoId: string
     autoName: string
+    autoKind: StateSummary['kind']
 }
 
 export type TableComparison = {

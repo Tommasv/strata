@@ -270,7 +270,7 @@ export type Snapshot = {
     id: string
     name: string
     note: string
-    kind: 'manual' | 'auto'
+    kind: 'manual' | 'auto' | 'branch'
     sourceDatabase: string
     createdAt: string
     complete: boolean
@@ -311,6 +311,7 @@ export type MigrationLog = {
 
 export type SnapshotOverview = {
     snapshots: Snapshot[]
+    branch: string | null
     databaseSizeBytes: number
     instantRestoreBytes: number
     totalSizeBytes: number

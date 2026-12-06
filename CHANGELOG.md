@@ -7,6 +7,8 @@
   of 9.4 s; the next ready copy is prepared in the background. States with a ready copy are marked "instant restore".
 - Compare two saved states with each other, not only a state with the current database: every table with rows
   before and after and the number of added, removed and changed rows, and the rows themselves.
+- Data per git branch: `strata hook <database>` prints a `post-checkout` hook that keeps the data of the branch you
+  leave and restores the data of the branch you check out (`strata switch`). The states page shows the branch.
 - Benchmark measured on 1 GB of data instead of extrapolated from 262 MiB.
 
 ## 0.1.0 – 2026-12-06

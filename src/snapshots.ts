@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { assertTypedConfirmation, assertWritable, ConfirmationRequired } from './access.js'
+import { AccessError, assertTypedConfirmation, assertWritable, ConfirmationRequired } from './access.js'
 import type {
     AnonymizeColumnRule,
     Engine,
@@ -29,10 +29,18 @@ export type SnapshotOverview = {
     snapshots: Array<StateSummary & {
         suggestCleanup: boolean
     }>
+    branch: string | null
     databaseSizeBytes: number
     instantRestoreBytes: number
     totalSizeBytes: number
     operations: OperationView[]
+}
+
+export type BranchSwitch = {
+    branch: string
+    previous: string | null
+    action: 'unchanged' | 'recorded' | 'saved' | 'restored'
+    operationId: string | null
 }
 
 type Running = {
@@ -156,7 +164,7 @@ export const createSnapshotService = (
 
         if (
             engine.states.prepare === undefined
-            || snapshot.kind !== 'manual'
+            || snapshot.kind === 'auto'
             || ! snapshot.complete
             || snapshot.instant === true
             || limit === 0
@@ -192,6 +200,26 @@ export const createSnapshotService = (
             await entry.done
         }
     }
+
+    const dropBranchStates = async (engine: Engine, database: string, branch: string, keep: string):
+        Promise<void> => {
+        const stale = (await engine.states.list()).filter((item) => item.kind === 'branch'
+            && item.sourceDatabase === database && item.name === branch && item.id !== keep)
+
+        for (const snapshot of stale) {
+            await stopPreparing(engine, snapshot.id)
+            await engine.states.drop(snapshot)
+        }
+    }
+
+    const tidyAfterSwitch = (engine: Engine, database: string, drops: Array<[string, string]>, ready: string):
+        Promise<void> => (async () => {
+        for (const [branch, keep] of drops) {
+            await dropBranchStates(engine, database, branch, keep)
+        }
+
+        await prepareById(engine, ready)
+    })().catch(() => undefined)
 
     const undoSave = (engine: Engine) => async (id: string) => {
         const storage = store.getOperation(id)?.detail.storageDatabase
@@ -239,6 +267,7 @@ export const createSnapshotService = (
                     ...item,
                     suggestCleanup: stale.has(item.id),
                 })),
+                branch: store.readBranch(engine.config.id, database),
                 databaseSizeBytes: await engine.states.databaseSize(database),
                 instantRestoreBytes: engine.states.prepare === undefined ? 0 : instantRestoreMiB() * 1048576,
                 totalSizeBytes: snapshots.reduce((sum, item) => sum + item.sizeBytes, 0),
@@ -318,9 +347,94 @@ export const createSnapshotService = (
                     snapshot,
                     autoId,
                     autoName: `Before restoring "${snapshot.name}"`,
+                    autoKind: 'auto',
                 }, taskFor(id, state))
                 await prepareById(engine, snapshotId)
             }, undoRestore(engine, database))
+        },
+        switchBranch: async (
+            engine: Engine,
+            database: string,
+            branch: string,
+            from: string | null,
+            confirmText: string | undefined,
+        ): Promise<BranchSwitch> => {
+            assertWritable(engine.config, database)
+
+            if (engine.config.environment !== 'local') {
+                throw new AccessError(`Branch states only work on local connections; ${engine.config.label} is `
+                    + engine.config.environment)
+            }
+
+            const name = branch.trim()
+
+            if (name === '') {
+                throw new SnapshotError('Name the branch to switch to')
+            }
+
+            const previous = store.readBranch(engine.config.id, database) ?? from
+            const result = (action: BranchSwitch['action'], operationId: string | null): BranchSwitch => ({
+                branch: name,
+                previous,
+                action,
+                operationId,
+            })
+
+            if (previous === name) {
+                store.writeBranch(engine.config.id, database, name)
+
+                return result('unchanged', null)
+            }
+
+            const target = (await engine.states.list()).find((item) => item.kind === 'branch'
+                && item.sourceDatabase === database && item.name === name && item.complete)
+
+            if (target === undefined) {
+                if (previous === null) {
+                    store.writeBranch(engine.config.id, database, name)
+
+                    return result('recorded', null)
+                }
+
+                const snapshotId = newSnapshotId()
+
+                return result('saved', run(engine, {
+                    kind: 'save',
+                    database,
+                    snapshotId,
+                }, async (id, state) => {
+                    await engine.states.save({
+                        database,
+                        name: previous,
+                        note: '',
+                        kind: 'branch',
+                        id: snapshotId,
+                    }, taskFor(id, state))
+                    store.writeBranch(engine.config.id, database, name)
+                    await tidyAfterSwitch(engine, database, [[previous, snapshotId]], snapshotId)
+                }, undoSave(engine)))
+            }
+
+            assertTypedConfirmation(database, confirmText, `Switching to branch ${name} replaces all tables of `
+                + database)
+            const autoId = newSnapshotId()
+
+            return result('restored', run(engine, {
+                kind: 'restore',
+                database,
+                snapshotId: target.id,
+            }, async (id, state) => {
+                await engine.states.restore({
+                    database,
+                    snapshot: target,
+                    autoId,
+                    autoName: previous ?? `Before switching to ${name}`,
+                    autoKind: previous === null ? 'auto' : 'branch',
+                }, taskFor(id, state))
+                store.writeBranch(engine.config.id, database, name)
+                await tidyAfterSwitch(engine, database, previous === null ? [[name, '']] : [[name, ''],
+                    [previous, autoId]], autoId)
+            }, undoRestore(engine, database)))
         },
         recover: async (engine: Engine, operationId: string): Promise<OperationView> => {
             const operation = store.getOperation(operationId)

@@ -24,7 +24,7 @@ export type SnapshotMeta = {
     id: string
     name: string
     note: string
-    kind: 'manual' | 'auto'
+    kind: 'manual' | 'auto' | 'branch'
     sourceDatabase: string
     createdAt: string
     complete: boolean
@@ -511,6 +511,7 @@ export type RestoreRequest = {
     snapshot: SnapshotMeta
     autoId: string
     autoName: string
+    autoKind: SnapshotMeta['kind']
 }
 
 export type RestoreDetail = {
@@ -617,7 +618,7 @@ export const restoreSnapshot = async (
         id: request.autoId,
         name: request.autoName,
         note: '',
-        kind: 'auto',
+        kind: request.autoKind,
         sourceDatabase: request.database,
         createdAt: new Date().toISOString(),
         complete: false,

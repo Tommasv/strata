@@ -6,6 +6,7 @@ import {
     Clock,
     Database,
     Download,
+    GitBranch,
     GitCompare,
     GitCommitVertical,
     HardDrive,
@@ -84,6 +85,23 @@ const cleanup = computed(() => overview.value?.snapshots.filter((snapshot) => sn
 const cleanupSize = computed(() => cleanup.value.reduce((sum, item) => sum + item.sizeBytes, 0))
 
 const migrations = ref<MigrationLog | null>(null)
+const kindBadges: Record<Snapshot['kind'], {
+    label: string
+    class: string
+}> = {
+    manual: {
+        label: 'manual',
+        class: 'accent',
+    },
+    auto: {
+        label: 'automatic',
+        class: '',
+    },
+    branch: {
+        label: 'branch',
+        class: 'info',
+    },
+}
 const showAllMigrations = ref(false)
 const migrationLimit = 15
 
@@ -547,6 +565,14 @@ onBeforeUnmount(() => {
                 class="card-head"
             >
                 <h3>States of {{ database }}</h3><span class="badge">{{ overview.snapshots.length }}</span>
+                <span class="spacer" />
+                <span
+                    v-if="overview.branch !== null"
+                    class="current-branch"
+                    title="Set by strata switch from a git hook; its data is saved when you switch to another branch"
+                >
+                    <GitBranch class="icon-sm" />on branch <strong class="mono">{{ overview.branch }}</strong>
+                </span>
             </div>
             <div v-if="overview.snapshots.length === 0" class="empty-state">
                 <span class="empty-icon"><Layers class="icon" /></span>
@@ -561,13 +587,14 @@ onBeforeUnmount(() => {
             >
                 <span class="state-icon" :class="snapshot.kind">
                     <RotateCcw v-if="snapshot.kind === 'auto'" class="icon-sm" />
+                    <GitBranch v-else-if="snapshot.kind === 'branch'" class="icon-sm" />
                     <Save v-else class="icon-sm" />
                 </span>
                 <div class="state-text">
                     <div class="state-title">
                         <strong>{{ snapshot.name }}</strong>
-                        <span class="badge" :class="snapshot.kind === 'auto' ? '' : 'accent'">
-                            {{ snapshot.kind === 'auto' ? 'automatic' : 'manual' }}
+                        <span class="badge" :class="kindBadges[snapshot.kind].class">
+                            {{ kindBadges[snapshot.kind].label }}
                         </span>
                         <span v-if="! snapshot.complete" class="badge error">incomplete</span>
                         <span
@@ -927,6 +954,27 @@ h2 {
 .state-icon.manual {
     background: var(--accent-soft);
     color: var(--accent-text);
+}
+
+.state-icon.branch {
+    background: var(--info-soft);
+    color: var(--info-text);
+}
+
+.current-branch {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    color: var(--muted);
+    font-size: 13px;
+}
+
+.current-branch strong {
+    overflow: hidden;
+    color: var(--text);
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .state-text {
