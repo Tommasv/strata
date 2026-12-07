@@ -371,12 +371,12 @@ holds the server bundled into one file, the UI and prebuilt SQLite bindings for 
 Windows on x64 and arm64, so it needs only Node 24 and no `node_modules`:
 
 ```bash
-tar -xzf strata-0.3.1.tar.gz
-STRATA_CONNECTIONS=./connections.yaml STRATA_DATA_DIR=./data STRATA_PORT=4590 node strata-0.3.1/server/main.mjs
+tar -xzf strata-0.3.2.tar.gz
+STRATA_CONNECTIONS=./connections.yaml STRATA_DATA_DIR=./data STRATA_PORT=4590 node strata-0.3.2/server/main.mjs
 ```
 
 Without Docker it listens on `127.0.0.1` only; set `STRATA_LISTEN_HOST=0.0.0.0` to reach it from other machines, and
-then only with users (see [Users and sign-in](#users-and-sign-in)). `strata-0.3.1/strata` is the command line
+then only with users (see [Users and sign-in](#users-and-sign-in)). `strata-0.3.2/strata` is the command line
 client. Dumps and SQL imports call `mariadb-dump`, `mariadb`, `pg_dump` and
 `psql`, so install the clients you need on that machine; everything else works without them. With Node and the
 dependencies installed, `npm run build:standalone` builds the same archive into `dist/standalone`.
@@ -549,8 +549,9 @@ own sign-in methods on the **Account** page (the name in the top bar):
 - Password change and *Sign out other devices*.
 
 **Require a passkey or an authenticator app** in Settings makes every user without one set it up right after the
-password; until then they can only reach their account page. Sign-ins through a provider count as their own second
-step. Changing sign-in methods needs a sign-in from the last 15 minutes.
+password; until then they can only reach their account page, and turning it on signs out everyone who has neither.
+Sign-ins through a provider count as their own second step. Changing sign-in methods, and managing users and sign-in
+providers in Settings, needs a sign-in from the last 15 minutes.
 
 ### Sign-in providers (SSO)
 
@@ -571,7 +572,8 @@ https://db.example.com/api/sso/<id>/callback
 | GitHub | empty, or the GitHub Enterprise URL | Settings → Developer settings → OAuth Apps |
 
 - A provider signs in a user whose **verified** e-mail matches the user's e-mail in Strata, and remembers the
-  account for the next time. Users can also connect a provider from their account page.
+  account for the next time. Administrators and users with a passkey or an authenticator app are not connected by
+  e-mail; they connect a provider from their account page, as any user can.
 - `allowedDomains` limits the provider to e-mails from those domains. With `createUsers` Strata creates a user on the
   first sign-in from an allowed domain, with the access in `newUserAccess`; it is refused without `allowedDomains`.
 - The flow uses PKCE, `state` and `nonce`; the ID token is checked against the provider's keys. The client secret is
@@ -632,8 +634,8 @@ sso:
 - A production Strata without users does not open: it prints a one-time setup code to its log
   (`docker compose logs strata`) and the sign-in page asks for that code to create the first administrator.
 - Sessions live in `strata.sqlite` in the data directory, expire after `sessionHours` without activity and after 7
-  days at the latest. Five wrong passwords or codes for one name, or twenty from one address, block signing in for
-  15 minutes.
+  days at the latest. Five wrong passwords or codes for one name from one address, twenty from one address, or
+  thirty for one name from anywhere block signing in for 15 minutes.
 - The command line client signs in with `STRATA_USER` and `STRATA_PASSWORD`. A user with an authenticator app
   also sets `STRATA_TOTP` to the current code (or a recovery code), or types it when asked in a terminal; passkeys
   work only in a browser.

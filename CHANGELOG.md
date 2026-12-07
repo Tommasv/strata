@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.2 – 2026-12-07
+
+- Security: a sign-in provider no longer connects itself by e-mail to an administrator or to a user with a passkey or
+  an authenticator app, so a provider account with the same e-mail cannot skip their second step. They connect the
+  provider from their account page.
+- Security: thirty wrong passwords for one name block signing in for 15 minutes, also when they come from many
+  addresses.
+- Security: the page to open after a provider sign-in can no longer point to another site through a tab or a
+  backslash in the address.
+- Managing users, the second-step requirement and sign-in providers needs a sign-in from the last 15 minutes. Turning
+  the requirement on signs out the users who have no second step. A read-only user can no longer stop watching live
+  or slow queries. Sign-in limits and pending sign-ins keep a bounded number of entries in memory.
+
 ## 0.3.1 – 2026-12-07
 
 - Security: a request whose path was percent-encoded (such as `/%61pi/...`) skipped the sign-in check and ran with
