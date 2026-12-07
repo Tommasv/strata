@@ -402,6 +402,12 @@ describe('the first administrator in production', () => {
             password,
             admin: true,
         })).statusCode).toBe(401)
+        expect((await request('POST', '/%61pi/settings/users', null, {
+            name: 'ana',
+            password,
+            admin: true,
+        })).statusCode).toBe(401)
+        expect(setupCode()).toBe(code)
         expect((await request('POST', '/api/setup', null, {
             code: 'AAAAA-AAAAA',
             name: 'ana',
@@ -422,6 +428,56 @@ describe('the first administrator in production', () => {
             name: 'eve',
             password,
         })).statusCode).toBe(400)
+    })
+})
+
+describe('guessing passwords in production', () => {
+    const wrongPasswords = async (remoteAddress: string, forwardedFor: (index: number) => string) => {
+        const { app } = setup({
+            environment: 'production',
+            users: [
+                {
+                    name: 'ana',
+                    passwordHash: hashPassword(password),
+                    admin: true,
+                    email: null,
+                    access: {
+                        '*': 'write',
+                    },
+                },
+            ],
+        })
+        const statuses = []
+
+        for (let index = 0; index < 6; index++) {
+            statuses.push((await app.inject({
+                method: 'POST',
+                url: '/api/login',
+                remoteAddress,
+                headers: {
+                    ...headers,
+                    'x-forwarded-for': forwardedFor(index),
+                },
+                payload: {
+                    name: 'ana',
+                    password: 'wrong password',
+                },
+            })).statusCode)
+        }
+
+        return statuses
+    }
+
+    it('ignores X-Forwarded-For from a client that is not a proxy', async () => {
+        expect(await wrongPasswords('203.0.113.7', (index) => `198.51.100.${index}`))
+            .toEqual([401, 401, 401, 401, 401, 429])
+    })
+
+    it('counts each client behind a proxy on a private address', async () => {
+        expect(await wrongPasswords('172.18.0.2', (index) => `198.51.100.${index}`))
+            .toEqual([401, 401, 401, 401, 401, 401])
+        expect(await wrongPasswords('172.18.0.2', () => '198.51.100.1'))
+            .toEqual([401, 401, 401, 401, 401, 429])
     })
 })
 

@@ -187,7 +187,7 @@ export const createApp = (options: AppOptions): {
     const app = Fastify({
         logger: false,
         bodyLimit: 10 * 1024 * 1024,
-        trustProxy: config.environment === 'production',
+        trustProxy: config.environment === 'production' ? ['loopback', 'linklocal', 'uniquelocal'] : false,
     })
     const accounts = createAccounts({
         store,

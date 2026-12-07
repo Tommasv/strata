@@ -94,6 +94,22 @@ describe('signing in', () => {
         expect((await request('GET', '/api/health')).statusCode).toBe(200)
     })
 
+    it('asks for a sign-in when the path is percent-encoded', async () => {
+        const connections = await request('GET', '/%61pi/connections')
+        const created = await request('POST', '/%61pi/settings/users', null, {
+            name: 'intruder',
+            password: 'intruder password',
+            admin: true,
+            access: {
+                '*': 'write',
+            },
+        })
+
+        expect(connections.statusCode).toBe(401)
+        expect(created.statusCode).toBe(401)
+        expect((await signIn('intruder', 'intruder password')).response.statusCode).toBe(401)
+    })
+
     it('shows a reader only its connection and refuses writes', async () => {
         const { response, cookie } = await signIn('reader')
         const connections = (await request('GET', '/api/connections', cookie)).json() as Array<{

@@ -202,7 +202,7 @@ export const registerAuth = (app: FastifyInstance, deps: {
     }
 
     app.addHook('onRequest', (request, reply, done) => {
-        const path = request.url.split('?')[0]
+        const path = request.routeOptions.url ?? request.url.split('?')[0]
         const ssoPath = path.startsWith('/api/sso/')
 
         if (setupMode()) {
