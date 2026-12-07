@@ -9,6 +9,7 @@ import {
     verifyPassword,
 } from '../../src/auth.js'
 import { parseConfigDocument } from '../../src/config.js'
+import { safeNext } from '../../src/http/authRoutes.js'
 
 const hash = hashPassword('correct horse battery')
 
@@ -108,6 +109,27 @@ describe('sessions and roles', () => {
         limiter.failed(['k'])
         limiter.reset('k')
         expect(limiter.blocked(['k'])).toBe(false)
+    })
+
+    it('keeps at most the given number of keys and forgets the oldest', () => {
+        const limiter = createLoginLimiter(1, 1000, () => 0, 3)
+
+        for (const key of ['a', 'b', 'c', 'd']) {
+            limiter.failed([key])
+        }
+
+        expect(['a', 'b', 'c', 'd'].map((key) => limiter.blocked([key]))).toEqual([false, true, true, true])
+    })
+})
+
+describe('the page after signing in', () => {
+    it('stays on this site', () => {
+        expect(safeNext('/c/lite?db=shop')).toBe('/c/lite?db=shop')
+
+        for (const next of ['//evil.test', '/\\evil.test', '/\t/evil.test', '/\n/evil.test', '/x\\y', 'https://evil.test',
+            '/login', '/api/session', 42]) {
+            expect(safeNext(next)).toBe('/')
+        }
     })
 })
 

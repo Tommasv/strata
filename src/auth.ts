@@ -105,7 +105,8 @@ export type LoginLimiter = {
     reset: (key: string) => void
 }
 
-export const createLoginLimiter = (attempts: number, windowMs: number, now = () => Date.now()): LoginLimiter => {
+export const createLoginLimiter = (attempts: number, windowMs: number, now = () => Date.now(), maxKeys = 100000):
+    LoginLimiter => {
     const failures = new Map<string, number[]>()
 
     const recent = (key: string): number[] => {
@@ -123,6 +124,16 @@ export const createLoginLimiter = (attempts: number, windowMs: number, now = () 
     return {
         blocked: (keys) => keys.some((key) => recent(key).length >= attempts),
         failed: (keys) => {
+            if (failures.size + keys.length > maxKeys) {
+                for (const key of [...failures.keys()]) {
+                    recent(key)
+                }
+
+                for (const key of [...failures.keys()].slice(0, Math.max(0, failures.size + keys.length - maxKeys))) {
+                    failures.delete(key)
+                }
+            }
+
             for (const key of keys) {
                 failures.set(key, [...recent(key), now()])
             }

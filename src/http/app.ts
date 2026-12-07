@@ -8,6 +8,7 @@ import {
     assertTypedConfirmation,
     assertWritable,
     ConfirmationRequired,
+    connectionReadOnlyReason,
     isAllowedHost,
     isConnectionWritable,
     isAllowedOrigin,
@@ -328,6 +329,14 @@ export const createApp = (options: AppOptions): {
         }
 
         return engine
+    }
+
+    const assertConnectionWritable = (engine: Engine): void => {
+        const reason = connectionReadOnlyReason(engine.config)
+
+        if (reason !== null) {
+            throw new AccessError(reason)
+        }
     }
 
     const databaseFor = async (params: DatabaseParams): Promise<Engine> => {
@@ -1666,7 +1675,9 @@ export const createApp = (options: AppOptions): {
             connection: string
         }
     }>('/api/c/:connection/live/stop', async (request) => {
-        await clientFor(request.params.connection).live.stop()
+        const engine = clientFor(request.params.connection)
+        assertConnectionWritable(engine)
+        await engine.live.stop()
 
         return {
             ok: true,
@@ -1731,6 +1742,7 @@ export const createApp = (options: AppOptions): {
         }
     }>('/api/c/:connection/slow/stop', async (request) => {
         const engine = clientFor(request.params.connection)
+        assertConnectionWritable(engine)
         await engine.slowLog.stop()
 
         return engine.slowLog.status()

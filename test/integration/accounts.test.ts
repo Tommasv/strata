@@ -432,7 +432,7 @@ describe('the first administrator in production', () => {
 })
 
 describe('guessing passwords in production', () => {
-    const wrongPasswords = async (remoteAddress: string, forwardedFor: (index: number) => string) => {
+    const wrongPasswords = async (remoteAddress: string, forwardedFor: (index: number) => string, count = 6) => {
         const { app } = setup({
             environment: 'production',
             users: [
@@ -449,7 +449,7 @@ describe('guessing passwords in production', () => {
         })
         const statuses = []
 
-        for (let index = 0; index < 6; index++) {
+        for (let index = 0; index < count; index++) {
             statuses.push((await app.inject({
                 method: 'POST',
                 url: '/api/login',
@@ -478,6 +478,15 @@ describe('guessing passwords in production', () => {
             .toEqual([401, 401, 401, 401, 401, 401])
         expect(await wrongPasswords('172.18.0.2', () => '198.51.100.1'))
             .toEqual([401, 401, 401, 401, 401, 429])
+    })
+
+    it('slows down guessing one name from many addresses', async () => {
+        const statuses = await wrongPasswords('172.18.0.2', (index) => `198.51.100.${index}`, 32)
+
+        expect(statuses.slice(0, 30)).toEqual(Array.from({
+            length: 30,
+        }, () => 401))
+        expect(statuses.slice(30)).toEqual([429, 429])
     })
 })
 
@@ -590,15 +599,29 @@ describe('a second sign-in step', () => {
         expect((await request('GET', '/api/account', cookie)).json().fresh).toBe(false)
         expect((await request('POST', '/api/account/totp/start', cookie)).statusCode).toBe(403)
         expect((await request('POST', '/api/account/passkeys/options', cookie)).statusCode).toBe(403)
+        expect((await request('GET', '/api/settings/users', cookie)).statusCode).toBe(200)
+        expect((await request('POST', '/api/settings/users', cookie, {
+            name: 'eve',
+            password,
+            admin: true,
+        })).statusCode).toBe(403)
+        expect((await request('POST', '/api/settings/users/ana/reset-second-factor', cookie)).statusCode).toBe(403)
     })
 
     it('sends users without a second step to set one up when it is required', async () => {
         const context = await withUser()
         const { request, signIn } = context
+        await request('POST', '/api/settings/users', context.cookie, {
+            name: 'bob',
+            password,
+        })
+        const bob = (await signIn('bob')).cookie
 
         expect((await request('PUT', '/api/settings/security', context.cookie, {
             requireSecondFactor: true,
         })).json().requireSecondFactor).toBe(true)
+        expect((await request('GET', '/api/session', bob)).json().user).toBeNull()
+        expect((await request('GET', '/api/session', context.cookie)).json().user).toBe('ana')
 
         const { response, cookie } = await signIn('ana')
 
@@ -889,6 +912,44 @@ describe('single sign-on', () => {
         })
 
         expect(unverified.callback?.body).toContain('did%20not%20confirm')
+    })
+
+    it('does not connect an administrator or a user with a second step by e-mail', async () => {
+        const { request, cookie, run, userAfter } = await withProvider({
+            id: 'corp',
+            issuer: idp,
+        })
+        await request('POST', '/api/settings/users', cookie, {
+            name: 'boss',
+            email: 'boss@example.test',
+            password,
+            admin: true,
+        })
+        await request('POST', '/api/settings/users', cookie, {
+            name: 'careful',
+            email: 'careful@example.test',
+            password,
+        })
+        const careful = await request('POST', '/api/login', null, {
+            name: 'careful',
+            password,
+        })
+        const carefulCookie = String(careful.headers['set-cookie']).split(';')[0]
+        const enrollment = (await request('POST', '/api/account/totp/start', carefulCookie)).json()
+        expect((await request('POST', '/api/account/totp/confirm', carefulCookie, {
+            code: totpCode(enrollment.secret, Math.floor(Date.now() / 30000)),
+        })).statusCode).toBe(200)
+
+        for (const email of ['boss@example.test', 'careful@example.test']) {
+            const result = await run('corp', {
+                email,
+                verified: true,
+                subject: `idp-${email}`,
+            })
+
+            expect(result.callback?.body).toContain('not%20connected%20by%20e-mail')
+            expect(await userAfter(result)).toBeNull()
+        }
     })
 
     it('refuses a callback from another browser or with a changed state', async () => {

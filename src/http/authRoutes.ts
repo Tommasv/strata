@@ -59,13 +59,13 @@ type Pending<T> = T & {
     expires: number
 }
 
-const pendingMap = <T>() => {
+const pendingMap = <T>(maxItems = 10000) => {
     const items = new Map<string, Pending<T>>()
 
     return {
         put: (key: string, value: T, ttl = pendingMs) => {
             for (const [itemKey, item] of items) {
-                if (item.expires < Date.now()) {
+                if (item.expires < Date.now() || items.size >= maxItems) {
                     items.delete(itemKey)
                 }
             }
@@ -95,11 +95,13 @@ const pendingMap = <T>() => {
     }
 }
 
+const unsafeInPath = (char: string): boolean => char === '\\' || char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127
+
 export const safeNext = (value: unknown): string => {
     const next = typeof value === 'string' ? value : '/'
 
-    return next.startsWith('/') && ! next.startsWith('//') && ! next.startsWith('/\\') && ! next.startsWith('/login')
-        && ! next.startsWith('/api/')
+    return next.startsWith('/') && ! next.startsWith('//') && ! [...next].some(unsafeInPath)
+        && ! next.startsWith('/login') && ! next.startsWith('/api/')
         ? next
         : '/'
 }
@@ -145,6 +147,7 @@ export const registerAuth = (app: FastifyInstance, deps: {
     const idleMs = () => config.sessionHours * 3600 * 1000
     const accountLimiter = createLoginLimiter(5, 15 * 60 * 1000)
     const addressLimiter = createLoginLimiter(20, 15 * 60 * 1000)
+    const nameLimiter = createLoginLimiter(30, 15 * 60 * 1000)
     const secondFactors = pendingMap<{
         user: string
     }>()
@@ -310,15 +313,24 @@ export const registerAuth = (app: FastifyInstance, deps: {
         return viewer
     }
 
-    const assertFresh = (viewer: Viewer) => {
+    const assertFresh = (viewer: Viewer, action = 'change how you sign in') => {
         if (viewer.level !== 'enroll' && Date.now() - Date.parse(viewer.signedInAt) > freshMs) {
-            throw new AccessError('Sign in again to change how you sign in; it was more than 15 minutes ago')
+            throw new AccessError(`Sign in again to ${action}; it was more than 15 minutes ago`)
         }
     }
 
     const assertAdmin = () => {
         if (! isAdmin(currentViewer())) {
             throw new AccessError('Only an administrator may manage users')
+        }
+    }
+
+    const assertFreshAdmin = () => {
+        assertAdmin()
+        const viewer = currentViewer()
+
+        if (viewer !== null) {
+            assertFresh(viewer, 'manage users and sign-in')
         }
     }
 
@@ -349,7 +361,7 @@ export const registerAuth = (app: FastifyInstance, deps: {
         const name = String(request.body?.name ?? '').trim()
         const keys = [`${request.ip}/${name.toLowerCase()}`]
 
-        if (blocked(request, keys)) {
+        if (blocked(request, keys) || nameLimiter.blocked([name.toLowerCase()])) {
             return tooMany(reply)
         }
 
@@ -357,6 +369,7 @@ export const registerAuth = (app: FastifyInstance, deps: {
 
         if (user === null) {
             failed(request, keys)
+            nameLimiter.failed([name.toLowerCase()])
 
             return reply.code(401).send({
                 error: 'Wrong name or password',
@@ -952,7 +965,7 @@ export const registerAuth = (app: FastifyInstance, deps: {
     app.post<{
         Body: Record<string, unknown>
     }>('/api/settings/users', async (request, reply) => {
-        assertAdmin()
+        assertFreshAdmin()
         const first = ! accounts.signInRequired()
 
         if (first && request.body?.admin !== true) {
@@ -980,7 +993,7 @@ export const registerAuth = (app: FastifyInstance, deps: {
         }
         Body: Record<string, unknown>
     }>('/api/settings/users/:name', async (request) => {
-        assertAdmin()
+        assertFreshAdmin()
         accounts.updateUser(request.params.name, request.body ?? {})
 
         return usersView(request)
@@ -991,7 +1004,7 @@ export const registerAuth = (app: FastifyInstance, deps: {
             name: string
         }
     }>('/api/settings/users/:name', async (request) => {
-        assertAdmin()
+        assertFreshAdmin()
 
         if (request.params.name === currentViewer()?.name) {
             throw new InvalidRequestError('You cannot delete yourself')
@@ -1007,7 +1020,7 @@ export const registerAuth = (app: FastifyInstance, deps: {
             name: string
         }
     }>('/api/settings/users/:name/reset-second-factor', async (request) => {
-        assertAdmin()
+        assertFreshAdmin()
 
         if (accounts.find(request.params.name) === null) {
             throw new NotFoundError(`User ${request.params.name} does not exist`)
@@ -1023,8 +1036,14 @@ export const registerAuth = (app: FastifyInstance, deps: {
             requireSecondFactor?: boolean
         }
     }>('/api/settings/security', async (request) => {
-        assertAdmin()
+        assertFreshAdmin()
         accounts.setRequireSecondFactor(request.body?.requireSecondFactor === true)
+
+        if (accounts.requireSecondFactor()) {
+            for (const user of accounts.list().filter((item) => ! accounts.hasSecondFactor(item.name))) {
+                store.deleteUserSessions(user.name, currentViewer()?.sessionHash ?? null)
+            }
+        }
 
         return usersView(request)
     })
@@ -1032,7 +1051,7 @@ export const registerAuth = (app: FastifyInstance, deps: {
     app.post<{
         Body: unknown
     }>('/api/settings/sso', async (request) => {
-        assertAdmin()
+        assertFreshAdmin()
         accounts.createProvider(request.body)
 
         return usersView(request)
@@ -1044,7 +1063,7 @@ export const registerAuth = (app: FastifyInstance, deps: {
         }
         Body: unknown
     }>('/api/settings/sso/:id', async (request) => {
-        assertAdmin()
+        assertFreshAdmin()
         accounts.updateProvider(request.params.id, request.body)
 
         return usersView(request)
@@ -1055,7 +1074,7 @@ export const registerAuth = (app: FastifyInstance, deps: {
             id: string
         }
     }>('/api/settings/sso/:id', async (request) => {
-        assertAdmin()
+        assertFreshAdmin()
         accounts.deleteProvider(request.params.id)
 
         return usersView(request)
@@ -1142,6 +1161,11 @@ export const registerAuth = (app: FastifyInstance, deps: {
 
         if (user === null) {
             throw new SsoError(`Strata has no user with the e-mail ${email}; ask an administrator to add you`)
+        }
+
+        if (user.admin || accounts.hasSecondFactor(user.name)) {
+            throw new SsoError(`Sign in to Strata first and connect ${provider.label} on your account page; `
+                + 'administrators and users with a second sign-in step are not connected by e-mail')
         }
 
         store.addIdentity({

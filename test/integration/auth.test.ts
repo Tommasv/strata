@@ -132,6 +132,8 @@ describe('signing in', () => {
         expect((await request('GET', '/api/c/pg/databases', cookie)).statusCode).toBe(404)
         expect(created.statusCode).toBe(403)
         expect(created.json().error).toContain('can only read')
+        expect((await request('POST', '/api/c/lite/live/stop', cookie)).statusCode).toBe(403)
+        expect((await request('POST', '/api/c/lite/slow/stop', cookie)).statusCode).toBe(403)
         expect((await request('GET', '/api/session', cookie)).json().user).toBe('reader')
     })
 
