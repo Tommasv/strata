@@ -371,12 +371,12 @@ holds the server bundled into one file, the UI and prebuilt SQLite bindings for 
 Windows on x64 and arm64, so it needs only Node 24 and no `node_modules`:
 
 ```bash
-tar -xzf strata-0.3.0.tar.gz
-STRATA_CONNECTIONS=./connections.yaml STRATA_DATA_DIR=./data STRATA_PORT=4590 node strata-0.3.0/server/main.mjs
+tar -xzf strata-0.3.1.tar.gz
+STRATA_CONNECTIONS=./connections.yaml STRATA_DATA_DIR=./data STRATA_PORT=4590 node strata-0.3.1/server/main.mjs
 ```
 
 Without Docker it listens on `127.0.0.1` only; set `STRATA_LISTEN_HOST=0.0.0.0` to reach it from other machines, and
-then only with users (see [Users and sign-in](#users-and-sign-in)). `strata-0.3.0/strata` is the command line
+then only with users (see [Users and sign-in](#users-and-sign-in)). `strata-0.3.1/strata` is the command line
 client. Dumps and SQL imports call `mariadb-dump`, `mariadb`, `pg_dump` and
 `psql`, so install the clients you need on that machine; everything else works without them. With Node and the
 dependencies installed, `npm run build:standalone` builds the same archive into `dist/standalone`.
@@ -625,9 +625,10 @@ sso:
 
 ### Production
 
-- `environment: production` needs the public host name in `allowedHosts`. Strata then trusts `X-Forwarded-For` from
-  the proxy in front of it, marks the session cookie `Secure`, and shows a red production marker in the top bar and
-  on the sign-in page so it cannot be mistaken for a local one.
+- `environment: production` needs the public host name in `allowedHosts`. Strata then trusts the `X-Forwarded-*`
+  headers from a proxy in front of it on a loopback or private address (the usual Docker network), marks the session
+  cookie `Secure`, and shows a red production marker in the top bar and on the sign-in page so it cannot be mistaken
+  for a local one.
 - A production Strata without users does not open: it prints a one-time setup code to its log
   (`docker compose logs strata`) and the sign-in page asks for that code to create the first administrator.
 - Sessions live in `strata.sqlite` in the data directory, expire after `sessionHours` without activity and after 7

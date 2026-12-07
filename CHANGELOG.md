@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.1 – 2026-12-07
+
+- Security: a request whose path was percent-encoded (such as `/%61pi/...`) skipped the sign-in check and ran with
+  administrator rights, so anyone who could reach Strata could read and change its databases and create an
+  administrator. All earlier versions are affected; update and review the users in Settings.
+- Security: in production Strata believed `X-Forwarded-For` from any client, so the limit on wrong passwords could be
+  avoided by sending a different address each time. It now trusts the header only from a proxy on a loopback or
+  private address.
+
 ## 0.3.0 – 2026-12-07
 
 - Users in Settings: add users, choose their access per connection, make administrators and reset a lost second
