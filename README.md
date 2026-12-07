@@ -33,7 +33,7 @@ PostgreSQL has `pg_stat_statements`, so its live queries show exact counts.
 Without the demo databases, run the published image (amd64 and arm64) and add your servers in Settings:
 
 ```bash
-docker run -d --name strata -p 127.0.0.1:4590:80 -v strata-data:/app/data ghcr.io/tommasv/strata:0.2
+docker run -d --name strata -p 127.0.0.1:4590:80 -v strata-data:/app/data ghcr.io/tommasv/strata:0.3
 ```
 
 To use your own server, add it in [Settings](#settings) (the gear in the top bar), or write a connections file (see
@@ -371,12 +371,12 @@ holds the server bundled into one file, the UI and prebuilt SQLite bindings for 
 Windows on x64 and arm64, so it needs only Node 24 and no `node_modules`:
 
 ```bash
-tar -xzf strata-0.2.0.tar.gz
-STRATA_CONNECTIONS=./connections.yaml STRATA_DATA_DIR=./data STRATA_PORT=4590 node strata-0.2.0/server/main.mjs
+tar -xzf strata-0.3.0.tar.gz
+STRATA_CONNECTIONS=./connections.yaml STRATA_DATA_DIR=./data STRATA_PORT=4590 node strata-0.3.0/server/main.mjs
 ```
 
 Without Docker it listens on `127.0.0.1` only; set `STRATA_LISTEN_HOST=0.0.0.0` to reach it from other machines, and
-then only with users (see [Users and sign-in](#users-and-sign-in)). `strata-0.2.0/strata` is the command line
+then only with users (see [Users and sign-in](#users-and-sign-in)). `strata-0.3.0/strata` is the command line
 client. Dumps and SQL imports call `mariadb-dump`, `mariadb`, `pg_dump` and
 `psql`, so install the clients you need on that machine; everything else works without them. With Node and the
 dependencies installed, `npm run build:standalone` builds the same archive into `dist/standalone`.
@@ -643,7 +643,7 @@ database by its service name:
 ```yaml
 services:
     strata:
-        image: ghcr.io/tommasv/strata:0.2
+        image: ghcr.io/tommasv/strata:0.3
         environment:
             STRATA_CONNECTIONS: /etc/strata/connections.yaml
         volumes:

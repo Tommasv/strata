@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 – 2026-12-07
 
 - Users in Settings: add users, choose their access per connection, make administrators and reset a lost second
   step without editing the connections file. A production Strata without users prints a one-time setup code to its
