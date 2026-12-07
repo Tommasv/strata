@@ -16,6 +16,7 @@ const { app, close } = createApp({
                 name: 'reader',
                 passwordHash: hashPassword(password),
                 admin: false,
+                email: null,
                 access: {
                     lite: 'read',
                 },
@@ -24,6 +25,7 @@ const { app, close } = createApp({
                 name: 'writer',
                 passwordHash: hashPassword(password),
                 admin: false,
+                email: null,
                 access: {
                     '*': 'write',
                 },
@@ -81,8 +83,11 @@ describe('signing in', () => {
         expect(session).toEqual({
             environment: 'local',
             authRequired: true,
+            setupRequired: false,
             user: null,
             admin: false,
+            level: null,
+            providers: [],
         })
         expect(connections.statusCode).toBe(401)
         expect(connections.json().signIn).toBe(true)

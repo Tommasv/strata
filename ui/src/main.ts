@@ -2,6 +2,7 @@ import '@fontsource-variable/inter'
 import { createApp } from 'vue'
 import { createRouter, createWebHistory } from 'vue-router'
 import App from './App.vue'
+import AccountView from './views/AccountView.vue'
 import DatabaseView from './views/DatabaseView.vue'
 import CompareView from './views/CompareView.vue'
 import HomeView from './views/HomeView.vue'
@@ -36,6 +37,10 @@ const router = createRouter({
         {
             path: '/settings',
             component: SettingsView,
+        },
+        {
+            path: '/account',
+            component: AccountView,
         },
         {
             path: '/c/:connection',

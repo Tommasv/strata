@@ -14,20 +14,8 @@ import {
     isSnapshotDatabase,
     isSystemDatabase,
 } from '../access.js'
-import {
-    authenticate,
-    cookieName,
-    createLoginLimiter,
-    currentViewer,
-    isAdmin,
-    newToken,
-    readCookie,
-    roleOf,
-    runAs,
-    sessionCookie,
-    tokenHash,
-    type Viewer,
-} from '../auth.js'
+import { createAccounts } from '../accounts.js'
+import { currentViewer, roleOf } from '../auth.js'
 import { checkRewrite, measureQuery, type Measured } from '../advisor/trial.js'
 import { askClaude, type ChatTurn } from '../ai/assistant.js'
 import { buildContext } from '../ai/context.js'
@@ -74,6 +62,9 @@ import type { Store } from '../store.js'
 import type { TunnelPool } from '../tunnel.js'
 import { chunkBytes, createUploadStore } from '../uploads.js'
 import { applyValueFunction, isValueFunction } from '../valueFunctions.js'
+import { createSecretBox } from '../secrets.js'
+import { createSsoClient, type SsoClient } from '../sso.js'
+import { newSetupCode, registerAuth } from './authRoutes.js'
 import { registerSettingsRoutes } from './settingsRoutes.js'
 
 const isUpload = (value: unknown): value is {
@@ -110,6 +101,8 @@ export type AppOptions = {
         service: Settings
         tunnels: TunnelPool<ConnectionConfig>
     }
+    ssoClient?: SsoClient
+    announce?: boolean
 }
 
 type DatabaseParams = {
@@ -182,15 +175,12 @@ const decodeHeader = (value: string): string => {
 
 const uploadLimit = 64 * 1024 ** 3
 
-const sessionLifetimeMs = 7 * 24 * 3600 * 1000
-
-const publicApi = new Set(['/api/health', '/api/session', '/api/login', '/api/logout'])
-
 export const createApp = (options: AppOptions): {
     app: FastifyInstance
     engines: Map<string, Engine>
     clients: Map<string, Client>
     snapshots: SnapshotService
+    setupCode: () => string | null
     close: () => Promise<void>
 } => {
     const { config, store } = options
@@ -199,10 +189,21 @@ export const createApp = (options: AppOptions): {
         bodyLimit: 10 * 1024 * 1024,
         trustProxy: config.environment === 'production',
     })
-    const authRequired = config.users.length > 0
-    const idleMs = config.sessionHours * 3600 * 1000
-    const accountLimiter = createLoginLimiter(5, 15 * 60 * 1000)
-    const addressLimiter = createLoginLimiter(20, 15 * 60 * 1000)
+    const accounts = createAccounts({
+        store,
+        box: createSecretBox(config.dataDir),
+        fileUsers: () => config.users,
+        fileProviders: () => config.sso,
+        fileRequireSecondFactor: () => config.requireSecondFactor,
+        connectionIds: () => config.connections.map((connection) => connection.id),
+    })
+    let setupCode = config.environment === 'production' && ! accounts.signInRequired() ? newSetupCode() : null
+
+    if (setupCode !== null && options.announce !== false) {
+        console.log('Strata has no users yet. Open it and create the first administrator with the setup code '
+            + setupCode)
+    }
+
     const engines = new Map(config.connections.map((connection) => [
         connection.id,
         createEngine(connection, config.dataDir),
@@ -247,76 +248,16 @@ export const createApp = (options: AppOptions): {
         }
     })
 
-    const viewerOf = (request: FastifyRequest): Viewer | null => {
-        const token = readCookie(request.headers.cookie, cookieName)
-
-        if (token === null) {
-            return null
-        }
-
-        const hash = tokenHash(token)
-        const session = store.findSession(hash)
-        const user = config.users.find((item) => item.name === session?.userName)
-        const now = Date.now()
-
-        if (session === null || user === undefined || now - Date.parse(session.lastSeenAt) > idleMs
-            || now - Date.parse(session.createdAt) > sessionLifetimeMs) {
-            if (session !== null) {
-                store.deleteSession(hash)
-            }
-
-            return null
-        }
-
-        if (now - Date.parse(session.lastSeenAt) > 60 * 1000) {
-            store.touchSession(hash)
-        }
-
-        return {
-            name: user.name,
-            access: user.access,
-            admin: user.admin,
-        }
-    }
-
-    app.addHook('onRequest', (request, reply, done) => {
-        if (! authRequired) {
-            done()
-
-            return
-        }
-
-        const viewer = viewerOf(request)
-        const path = request.url.split('?')[0]
-        const connection = (request.params as {
-            connection?: string
-        } | undefined)?.connection
-
-        if (path.startsWith('/api/') && ! publicApi.has(path) && viewer === null) {
-            void reply.code(401).send({
-                error: 'Sign in to continue',
-                signIn: true,
-            })
-
-            return
-        }
-
-        if (viewer !== null && connection !== undefined && roleOf(viewer, connection) === null) {
-            void reply.code(404).send({
-                error: `Connection ${connection} is not configured`,
-            })
-
-            return
-        }
-
-        runAs(viewer, done)
-    })
-
-    const sessionInfo = () => ({
-        environment: config.environment,
-        authRequired,
-        user: currentViewer()?.name ?? null,
-        admin: options.settings !== undefined && isAdmin(currentViewer()),
+    registerAuth(app, {
+        config,
+        store,
+        accounts,
+        sso: options.ssoClient ?? createSsoClient(),
+        settingsAvailable: options.settings !== undefined,
+        setupCode: () => setupCode,
+        clearSetupCode: () => {
+            setupCode = null
+        },
     })
 
     const assertOperationAccess = (connectionId: string, write: boolean): void => {
@@ -411,68 +352,6 @@ export const createApp = (options: AppOptions): {
     app.get('/api/health', async () => ({
         ok: true,
     }))
-
-    app.get('/api/session', async () => sessionInfo())
-
-    app.post<{
-        Body: {
-            name?: string
-            password?: string
-        }
-    }>('/api/login', async (request, reply) => {
-        if (! authRequired) {
-            throw new InvalidRequestError('Signing in is not enabled; there are no users in the connections file')
-        }
-
-        const name = String(request.body?.name ?? '').trim()
-        const keys = [`${request.ip}/${name.toLowerCase()}`]
-
-        if (accountLimiter.blocked(keys) || addressLimiter.blocked([request.ip])) {
-            return reply.code(429).send({
-                error: 'Too many failed attempts; try again in 15 minutes',
-            })
-        }
-
-        const user = authenticate(config.users, name, String(request.body?.password ?? ''))
-
-        if (user === null) {
-            accountLimiter.failed(keys)
-            addressLimiter.failed([request.ip])
-
-            return reply.code(401).send({
-                error: 'Wrong name or password',
-            })
-        }
-
-        accountLimiter.reset(keys[0])
-        const token = newToken()
-        const now = Date.now()
-        store.deleteStaleSessions(new Date(now - idleMs).toISOString(),
-            new Date(now - sessionLifetimeMs).toISOString())
-        store.createSession(tokenHash(token), user.name)
-        void reply.header('set-cookie', sessionCookie(token, Math.round(sessionLifetimeMs / 1000),
-            config.environment === 'production'))
-
-        return {
-            environment: config.environment,
-            authRequired,
-            user: user.name,
-        }
-    })
-
-    app.post('/api/logout', async (request, reply) => {
-        const token = readCookie(request.headers.cookie, cookieName)
-
-        if (token !== null) {
-            store.deleteSession(tokenHash(token))
-        }
-
-        void reply.header('set-cookie', sessionCookie('', 0, config.environment === 'production'))
-
-        return {
-            ok: true,
-        }
-    })
 
     app.get('/api/connections', async () => config.connections
         .filter((connection) => roleOf(currentViewer(), connection.id) !== null)
@@ -2118,6 +1997,7 @@ export const createApp = (options: AppOptions): {
         engines,
         clients,
         snapshots,
+        setupCode: () => setupCode,
         close: async () => {
             await app.close()
 

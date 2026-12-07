@@ -39,12 +39,21 @@ describe('passwords', () => {
                 passwordHash: hash,
                 admin: false,
                 access: {},
+                email: null,
+            },
+            {
+                name: 'sso',
+                passwordHash: null,
+                admin: false,
+                access: {},
+                email: 'sso@example.test',
             },
         ]
 
         expect(authenticate(users, 'tom', 'correct horse battery')?.name).toBe('tom')
         expect(authenticate(users, 'tom', 'wrong password')).toBeNull()
         expect(authenticate(users, 'ann', 'correct horse battery')).toBeNull()
+        expect(authenticate(users, 'sso', '')).toBeNull()
     })
 })
 
@@ -58,7 +67,13 @@ describe('sessions and roles', () => {
     })
 
     it('gives everything without a viewer and falls back to the wildcard', () => {
+        const session = {
+            level: 'full' as const,
+            sessionHash: 'hash',
+            signedInAt: '2026-12-07T10:00:00.000Z',
+        }
         const viewer = {
+            ...session,
             name: 'tom',
             admin: false,
             access: {
@@ -71,6 +86,7 @@ describe('sessions and roles', () => {
         expect(roleOf(viewer, 'app')).toBe('write')
         expect(roleOf(viewer, 'other')).toBe('read')
         expect(roleOf({
+            ...session,
             name: 'ann',
             admin: false,
             access: {
@@ -121,8 +137,10 @@ users:
         })
     })
 
-    it('needs users and a public host name in production', () => {
-        expect(() => parseConfigDocument(document('environment: production'))).toThrow('at least one user')
+    it('needs a public host name in production and starts there without users for the setup', () => {
+        expect(() => parseConfigDocument(document('environment: production'))).toThrow('allowedHosts')
+        expect(parseConfigDocument(document('environment: production\nallowedHosts: [db.example.test]')).users)
+            .toEqual([])
         expect(() => parseConfigDocument(document(`
 users:
     - {name: tom, passwordHash: '${hash}', access: {app: read}}
@@ -143,5 +161,35 @@ users:
 users:
     - {name: tom, passwordHash: secret, access: {app: read}}
 `))).toThrow('hash-password')
+        expect(parseConfigDocument(document(`
+users:
+    - {name: tom, email: Tom@Example.test, access: {app: read}}
+`)).users[0]).toMatchObject({
+            passwordHash: null,
+            email: 'tom@example.test',
+        })
+        expect(() => parseConfigDocument(document(`
+users:
+    - {name: tom, email: nope, access: {app: read}}
+`))).toThrow('e-mail address')
+        expect(() => parseConfigDocument(document(`
+sso:
+    - {id: corp, issuer: 'https://login.example.test', clientId: x, clientSecretEnv: STRATA_TEST_MISSING}
+    - {id: corp, issuer: 'https://login.example.test', clientId: y}
+`))).toThrow('ids must be unique')
+        expect(parseConfigDocument(document(`
+requireSecondFactor: true
+sso:
+    - {id: corp, issuer: 'https://login.example.test', clientId: x}
+`))).toMatchObject({
+            requireSecondFactor: true,
+            sso: [
+                expect.objectContaining({
+                    id: 'corp',
+                    origin: 'file',
+                    problem: 'Set clientSecretEnv or clientSecretFile',
+                }),
+            ],
+        })
     })
 })

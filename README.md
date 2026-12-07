@@ -15,7 +15,7 @@ follow foreign keys, run queries, import and export) it adds two things other to
   You can try the index, compare the plan, and remove it again. No AI and no data leave your machine.
 
 Strata is meant for development databases. Locally it runs without a login; next to a deployed project it runs
-with users and roles, see [Users and production](#users-and-production).
+with users and roles, see [Users and sign-in](#users-and-sign-in).
 
 ## Quick start
 
@@ -376,7 +376,7 @@ STRATA_CONNECTIONS=./connections.yaml STRATA_DATA_DIR=./data STRATA_PORT=4590 no
 ```
 
 Without Docker it listens on `127.0.0.1` only; set `STRATA_LISTEN_HOST=0.0.0.0` to reach it from other machines, and
-then only with users (see [Users and production](#users-and-production)). `strata-0.2.0/strata` is the command line
+then only with users (see [Users and sign-in](#users-and-sign-in)). `strata-0.2.0/strata` is the command line
 client. Dumps and SQL imports call `mariadb-dump`, `mariadb`, `pg_dump` and
 `psql`, so install the clients you need on that machine; everything else works without them. With Node and the
 dependencies installed, `npm run build:standalone` builds the same archive into `dist/standalone`.
@@ -384,11 +384,12 @@ dependencies installed, `npm run build:standalone` builds the same archive into 
 ## Settings
 
 The gear in the top bar opens Settings, where you add, test, change and remove connections, set the limits below and
-the Claude API key, and turn Claude on per connection. Changes apply right away, without a restart.
+the Claude API key, turn Claude on per connection, and manage users and sign-in providers (see
+[Users and sign-in](#users-and-sign-in)). Changes apply right away, without a restart.
 
-- Settings live in `strata.sqlite` in the data directory. Passwords, SSH keys, passphrases and the API key are
-  encrypted with `secret.key`, which Strata creates there on first use (readable only by its owner). Keep the two
-  together in backups; without `secret.key` the stored secrets cannot be read and the affected connections say so.
+- Settings live in `strata.sqlite` in the data directory. Passwords, SSH keys, passphrases, client secrets,
+  authenticator keys and the API key are encrypted with `secret.key`, which Strata creates there on first use
+  (readable only by its owner). Keep the two together in backups; without `secret.key` the stored secrets cannot be read and the affected connections say so.
 - Secrets are write-only: the page shows whether one is set, never the value. Leave a password field empty to keep
   the saved one.
 - Test connection tries the form before you save it. For an SSH tunnel without a host key it shows the fingerprint the
@@ -401,7 +402,7 @@ the Claude API key, and turn Claude on per connection. Changes apply right away,
 ## Configuration
 
 Strata reads an optional YAML file (`STRATA_CONNECTIONS`, default `/app/data/connections.local.yaml`). Everything
-except users, `environment`, `allowedHosts` and `sessionHours` can also be set in Settings:
+except `environment`, `allowedHosts` and `sessionHours` can also be set in Settings:
 
 ```yaml
 allowedHosts: [studio.example.localhost]
@@ -530,37 +531,108 @@ connections:
 
 Connections without `ai: true` only offer Copy as prompt, so client databases stay off by default.
 
-## Users and production
+## Users and sign-in
 
-Without users Strata has no login and every connection is open, which is right on your own machine. Add users and
-it asks everyone to sign in:
+Without users Strata has no login and every connection is open, which is right on your own machine. Add the first
+administrator in **Settings → Users** and Strata asks everyone to sign in from then on.
+
+In Settings an administrator adds users with a password and/or an e-mail, chooses `read` or `write` per connection
+(or for all of them), makes them administrators, resets a lost second step and deletes them. Each user manages their
+own sign-in methods on the **Account** page (the name in the top bar):
+
+- **Passkeys** – Touch ID, Face ID, Windows Hello, a security key or a password manager such as iCloud Keychain or
+  1Password. A passkey replaces both the password and the second step. Passkeys need a host name, so open Strata at
+  `localhost` or its domain, not at an IP address.
+- **Authenticator app** – a 6-digit code (TOTP, RFC 6238) asked for after the password, with ten single-use recovery
+  codes. A code is accepted once.
+- **Connected sign-ins** – link a sign-in provider (below) to the account.
+- Password change and *Sign out other devices*.
+
+**Require a passkey or an authenticator app** in Settings makes every user without one set it up right after the
+password; until then they can only reach their account page. Sign-ins through a provider count as their own second
+step. Changing sign-in methods needs a sign-in from the last 15 minutes.
+
+### Sign-in providers (SSO)
+
+Strata signs people in with any OpenID Connect provider (Google, Microsoft Entra ID, GitLab, Keycloak, Authentik,
+Okta, Auth0, Zitadel, Dex…) and with GitHub or GitHub Enterprise. Add one in **Settings → Sign-in providers**: the
+dialog has presets and shows the callback URL to register at the provider:
+
+```
+https://db.example.com/api/sso/<id>/callback
+```
+
+| Provider | Issuer URL | Where to create the client |
+| --- | --- | --- |
+| Google | `https://accounts.google.com` | Google Cloud console → Credentials → OAuth client ID (Web application) |
+| Microsoft | `https://login.microsoftonline.com/<tenant-id>/v2.0` | Entra ID → App registrations (Web) |
+| GitLab | `https://gitlab.com` or your GitLab URL | Preferences → Applications, scopes `openid email profile` |
+| Keycloak | `https://keycloak.example.com/realms/<realm>` | Clients → Create client, client authentication on |
+| GitHub | empty, or the GitHub Enterprise URL | Settings → Developer settings → OAuth Apps |
+
+- A provider signs in a user whose **verified** e-mail matches the user's e-mail in Strata, and remembers the
+  account for the next time. Users can also connect a provider from their account page.
+- `allowedDomains` limits the provider to e-mails from those domains. With `createUsers` Strata creates a user on the
+  first sign-in from an allowed domain, with the access in `newUserAccess`; it is refused without `allowedDomains`.
+- The flow uses PKCE, `state` and `nonce`; the ID token is checked against the provider's keys. The client secret is
+  stored encrypted in the data directory and never shown again.
+
+### In the connections file
+
+Users and providers can also live in the connections file. They show in Settings as locked; their passkeys,
+authenticator app and connected accounts are still kept in the data directory.
 
 ```yaml
 environment: production
 allowedHosts: [db.example.com]
 sessionHours: 12
+requireSecondFactor: true
 
 users:
     - name: tom
       passwordHash: 'scrypt$16384$8$1$…'
+      email: tom@example.com
       admin: true
       access: {'*': write}
     - name: support
-      passwordHash: 'scrypt$16384$8$1$…'
+      email: support@example.com
       access: {app: read}
+
+sso:
+    - id: company
+      label: Company login
+      issuer: https://login.example.com/realms/main
+      clientId: strata
+      clientSecretEnv: STRATA_SSO_SECRET
+      allowedDomains: [example.com]
+      createUsers: true
+      newUserAccess: {'*': read}
+    - id: github
+      type: github
+      clientId: Iv1.0123456789
+      clientSecretFile: /run/secrets/github
 ```
 
 - `strata hash-password` reads a password (hidden when typed, or from a pipe) and prints the hash for `passwordHash`.
-  Passwords themselves never go into the file.
+  Passwords themselves never go into the file. A user without `passwordHash` signs in through a provider or a
+  passkey.
 - `access` maps a connection id, or `*` for all of them, to `read` or `write`. A user sees only the connections in
   the map. `read` makes the connection read-only for that user; `write` still follows the connection's `mode` and
   `writable` list.
-- `admin: true` lets the user open Settings and change connections, limits and the Claude key.
-- `environment: production` needs at least one user and the public host name in `allowedHosts`. Strata then trusts
-  `X-Forwarded-For` from the proxy in front of it, marks the session cookie `Secure`, and shows a red production
-  marker in the top bar and on the sign-in page so it cannot be mistaken for a local one.
+- `admin: true` lets the user open Settings and change connections, users, limits and the Claude key.
+- `clientSecretEnv` names an environment variable and `clientSecretFile` a file with the client secret; the secret
+  itself never goes into the file.
+
+### Production
+
+- `environment: production` needs the public host name in `allowedHosts`. Strata then trusts `X-Forwarded-For` from
+  the proxy in front of it, marks the session cookie `Secure`, and shows a red production marker in the top bar and
+  on the sign-in page so it cannot be mistaken for a local one.
+- A production Strata without users does not open: it prints a one-time setup code to its log
+  (`docker compose logs strata`) and the sign-in page asks for that code to create the first administrator.
 - Sessions live in `strata.sqlite` in the data directory, expire after `sessionHours` without activity and after 7
-  days at the latest. Five wrong passwords for one name, or twenty from one address, block signing in for 15 minutes.
+  days at the latest. Five wrong passwords or codes for one name, or twenty from one address, block signing in for
+  15 minutes.
 - The command line client signs in with `STRATA_USER` and `STRATA_PASSWORD`.
 
 Strata can run next to each project as one more service of its stack, with a single connection to the project's
@@ -585,7 +657,7 @@ Terminate HTTPS in the proxy in front of it and keep the connections file out of
 ## Security
 
 - The compose file publishes the port on `127.0.0.1` only. Expose Strata to a network only with users and
-  `environment: production` behind HTTPS.
+  `environment: production` behind HTTPS; turn on the required second step for anything reachable from the internet.
 - Requests with an unknown `Host` or a foreign `Origin` are rejected (protection against DNS rebinding and CSRF), and
   every non-GET request needs the `X-Strata: 1` header.
 - Every write shows its target: the connection colour and the database name are always visible, row edits show the
@@ -594,8 +666,8 @@ Terminate HTTPS in the proxy in front of it and keep the connections file out of
 - The editor refuses statements that change the server (`GRANT`, `SET GLOBAL`, `CREATE USER`, `KILL`, `ALTER SYSTEM`,
   …) and `USE`; writes to databases outside the `writable` list are refused even when written as `other_db.table`.
 - Read-only batches run inside a read-only transaction with a statement timeout.
-- Strata makes no outgoing connections other than to the configured databases, and to the Claude API only when
-  the `ai` section is set and you send a question from a connection with `ai: true`.
+- Strata makes no outgoing connections other than to the configured databases, to the sign-in providers you add,
+  and to the Claude API only when the `ai` section is set and you send a question from a connection with `ai: true`.
 
 ## Development
 

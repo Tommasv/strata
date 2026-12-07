@@ -40,11 +40,98 @@ export type AiContext = {
     planError: string | null
 }
 
+export type SignInProvider = {
+    id: string
+    label: string
+    type: 'oidc' | 'github'
+}
+
 export type SessionInfo = {
     environment: 'local' | 'production'
     authRequired: boolean
+    setupRequired: boolean
     user: string | null
     admin: boolean
+    level: 'full' | 'enroll' | null
+    providers: SignInProvider[]
+}
+
+export type SignInResult = {
+    user?: string
+    level?: 'full' | 'enroll'
+    recoveryLeft?: number | null
+    secondFactor?: {
+        token: string
+        totp: boolean
+        passkey: boolean
+    }
+}
+
+export type AccountInfo = {
+    name: string
+    email: string | null
+    origin: 'file' | 'app'
+    admin: boolean
+    hasPassword: boolean
+    level: 'full' | 'enroll'
+    fresh: boolean
+    requireSecondFactor: boolean
+    totp: boolean
+    recoveryLeft: number
+    passkeys: Array<{
+        id: string
+        label: string
+        createdAt: string
+        lastUsedAt: string | null
+        here: boolean
+    }>
+    identities: Array<{
+        provider: string
+        label: string
+        subject: string
+        email: string | null
+        createdAt: string
+    }>
+    providers: SignInProvider[]
+}
+
+export type Role = 'read' | 'write'
+
+export type ManagedUser = {
+    name: string
+    email: string | null
+    admin: boolean
+    access: Record<string, Role>
+    origin: 'file' | 'app'
+    hasPassword: boolean
+    totp: boolean
+    passkeys: number
+    identities: Array<{
+        provider: string
+        email: string | null
+    }>
+}
+
+export type ManagedProvider = SignInProvider & {
+    issuer: string
+    clientId: string
+    secretSet: boolean
+    scopes: string
+    allowedDomains: string[]
+    createUsers: boolean
+    newUserAccess: Record<string, Role>
+    origin: 'file' | 'app'
+    problem: string | null
+    callbackUrl: string
+}
+
+export type UsersView = {
+    users: ManagedUser[]
+    requireSecondFactor: boolean
+    requireSecondFactorFixed: boolean
+    providers: ManagedProvider[]
+    callbackBase: string
+    me: string | null
 }
 
 export type AiEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
@@ -462,8 +549,13 @@ const request = async <T>(path: string, init: RequestInit = {}): Promise<T> => {
     const text = await response.text()
     const body = text === '' ? {} : JSON.parse(text) as Record<string, unknown>
 
-    if (response.status === 401 && body.signIn === true && window.location.pathname !== '/login') {
+    if (response.status === 401 && (body.signIn === true || body.setup === true)
+        && window.location.pathname !== '/login') {
         window.location.assign(`/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`)
+    }
+
+    if (response.status === 403 && body.enroll === true && window.location.pathname !== '/account') {
+        window.location.assign('/account')
     }
 
     if (! response.ok) {

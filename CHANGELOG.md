@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Users in Settings: add users, choose their access per connection, make administrators and reset a lost second
+  step without editing the connections file. A production Strata without users prints a one-time setup code to its
+  log and asks for it to create the first administrator.
+- Passkeys (Touch ID, Windows Hello, security keys, iCloud Keychain, password managers) for signing in without a
+  password, and an authenticator app (TOTP) with recovery codes as a second step. An administrator can require one
+  of them for everyone.
+- Single sign-on with any OpenID Connect provider (Google, Microsoft, GitLab, Keycloak, Authentik, Okta…) and with
+  GitHub or GitHub Enterprise: users matched by verified e-mail, allowed domains, users created on first sign-in,
+  accounts connected from the new account page.
+
 - Query check around a migration: measure the favourite and recent SELECT queries of a database before it, measure
   them again after it and see which got slower, lost an index or fail, with the suggested index and a button back to
   the state saved before. `strata check <database> --baseline` and `strata check <database>` do the same from a

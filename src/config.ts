@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { parse } from 'yaml'
+import { parseSsoProvider, type RawSsoProvider, type SsoProvider } from './sso.js'
 import type { SshSettings } from './tunnel.js'
 
 export type AccessMode = 'readOnly' | 'readWrite'
@@ -24,9 +25,10 @@ export type AiConfig = {
 
 export type UserConfig = {
     name: string
-    passwordHash: string
+    passwordHash: string | null
     access: Record<string, Role>
     admin: boolean
+    email: string | null
 }
 
 export type SettingKey = 'queryTimeoutSeconds' | 'resultRowLimit' | 'keepAutoSnapshots' | 'fullScanThreshold'
@@ -62,6 +64,8 @@ export type ConnectionConfig = {
 export type Config = {
     environment: Environment
     users: UserConfig[]
+    sso: SsoProvider[]
+    requireSecondFactor: boolean | null
     sessionHours: number
     dataDir: string
     port: number
@@ -121,6 +125,7 @@ type RawUser = {
     passwordHash?: unknown
     access?: unknown
     admin?: unknown
+    email?: unknown
 }
 
 type RawConfig = {
@@ -135,6 +140,8 @@ type RawConfig = {
     instantRestoreMiB?: unknown
     connections?: unknown
     ai?: unknown
+    sso?: unknown
+    requireSecondFactor?: unknown
 }
 
 const defaultAllowedHosts = ['localhost', '127.0.0.1', '[::1]', '*.localhost']
@@ -404,9 +411,12 @@ const parseUser = (raw: RawUser, connections: Set<string>): UserConfig => {
         throw new Error(`User "${name}": the name may contain only letters, digits, dot, @, dash and underscore`)
     }
 
-    if (typeof raw.passwordHash !== 'string' || ! raw.passwordHash.startsWith('scrypt$')) {
-        throw new Error(`User ${name}: passwordHash is required; create it with strata hash-password`)
+    if (raw.passwordHash !== undefined && raw.passwordHash !== null && (typeof raw.passwordHash !== 'string'
+        || ! raw.passwordHash.startsWith('scrypt$'))) {
+        throw new Error(`User ${name}: passwordHash must come from strata hash-password`)
     }
+
+    const email = parseEmail(raw.email, `User ${name}: email`)
 
     if (raw.admin !== undefined && typeof raw.admin !== 'boolean') {
         throw new Error(`User ${name}: admin must be true or false`)
@@ -430,10 +440,55 @@ const parseUser = (raw: RawUser, connections: Set<string>): UserConfig => {
 
     return {
         name,
-        passwordHash: raw.passwordHash,
+        passwordHash: typeof raw.passwordHash === 'string' ? raw.passwordHash : null,
         access,
         admin: raw.admin === true,
+        email,
     }
+}
+
+export const parseEmail = (value: unknown, field: string): string | null => {
+    if (value === undefined || value === null || value === '') {
+        return null
+    }
+
+    if (typeof value !== 'string' || ! /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim())) {
+        throw new Error(`${field} must be an e-mail address`)
+    }
+
+    return value.trim().toLowerCase()
+}
+
+const parseFileSso = (value: unknown, connections: Set<string>): SsoProvider[] => {
+    if (value === undefined || value === null) {
+        return []
+    }
+
+    if (! Array.isArray(value)) {
+        throw new Error('sso must be a list')
+    }
+
+    const providers = (value as Array<RawSsoProvider & {
+        clientSecretEnv?: unknown
+        clientSecretFile?: unknown
+    }>).map((raw) => {
+        const hasSecret = [raw.clientSecretEnv, raw.clientSecretFile].some((item) => typeof item === 'string'
+            && item !== '')
+        const secret = hasSecret
+            ? readSecret(raw.clientSecretEnv, raw.clientSecretFile)
+            : {
+                value: '',
+                problem: 'Set clientSecretEnv or clientSecretFile',
+            }
+
+        return parseSsoProvider(raw, secret, 'file', connections)
+    })
+
+    if (new Set(providers.map((provider) => provider.id)).size !== providers.length) {
+        throw new Error('Sign-in provider ids must be unique')
+    }
+
+    return providers
 }
 
 const settingKeys: SettingKey[] = ['queryTimeoutSeconds', 'resultRowLimit', 'keepAutoSnapshots', 'fullScanThreshold',
@@ -495,12 +550,15 @@ export const parseConfigDocument = (
 
     const ai = parseAi(raw.ai)
 
-    if (new Set(users.map((user) => user.name)).size !== users.length) {
-        throw new Error('User names must be unique')
+    if (raw.requireSecondFactor !== undefined && raw.requireSecondFactor !== null
+        && typeof raw.requireSecondFactor !== 'boolean') {
+        throw new Error('requireSecondFactor must be true or false')
     }
 
-    if (environment === 'production' && users.length === 0) {
-        throw new Error('A production Strata needs at least one user; add users to the connections file')
+    const sso = parseFileSso(raw.sso, new Set([...ids, ...appConnectionIds]))
+
+    if (new Set(users.map((user) => user.name)).size !== users.length) {
+        throw new Error('User names must be unique')
     }
 
     if (environment === 'production' && extraHosts.length === 0) {
@@ -510,6 +568,8 @@ export const parseConfigDocument = (
     return {
         environment,
         users,
+        sso,
+        requireSecondFactor: typeof raw.requireSecondFactor === 'boolean' ? raw.requireSecondFactor : null,
         sessionHours: typeof raw.sessionHours === 'number' && raw.sessionHours > 0 ? raw.sessionHours : 12,
         allowedHosts: [...defaultAllowedHosts, ...extraHosts],
         connections,

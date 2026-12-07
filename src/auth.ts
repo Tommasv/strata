@@ -6,6 +6,9 @@ export type Viewer = {
     name: string
     access: Record<string, Role>
     admin: boolean
+    level: 'full' | 'enroll'
+    sessionHash: string
+    signedInAt: string
 }
 
 const cost = 16384
@@ -62,11 +65,11 @@ export const verifyPassword = (password: string, stored: string): boolean => {
 
 const decoyHash = hashPassword(randomBytes(24).toString('base64'))
 
-export const authenticate = (users: UserConfig[], name: string, password: string): UserConfig | null => {
+export const authenticate = <T extends UserConfig>(users: T[], name: string, password: string): T | null => {
     const user = users.find((item) => item.name === name)
     const valid = verifyPassword(password, user?.passwordHash ?? decoyHash)
 
-    return user !== undefined && valid ? user : null
+    return user !== undefined && user.passwordHash !== null && valid ? user : null
 }
 
 export const newToken = (): string => randomBytes(32).toString('base64url')

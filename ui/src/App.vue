@@ -98,6 +98,14 @@ onMounted(async () => {
         return
     }
 
+    if (state.session?.level === 'enroll') {
+        if (route.path !== '/account') {
+            await router.replace('/account')
+        }
+
+        return
+    }
+
     await loadConnections()
 
     if (route.path === '/' && state.connections.length === 1) {
@@ -161,9 +169,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
                 >
                     {{ connection.mode === 'readOnly' ? 'Read-only' : 'Read-write' }}
                 </span>
-                <div v-if="state.session?.user" class="user-chip">
-                    <UserRound class="icon-sm" />
-                    <span class="user-name">{{ state.session.user }}</span>
+                <div v-if="state.session?.user" class="user-chip" :class="{ active: route.path === '/account' }">
+                    <RouterLink to="/account" class="user-link" title="Your account">
+                        <UserRound class="icon-sm" />
+                        <span class="user-name">{{ state.session.user }}</span>
+                    </RouterLink>
                     <button
                         class="btn ghost icon-only small"
                         :title="`Sign out ${state.session.user}`"
@@ -286,6 +296,21 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 .topbar.env-production {
     box-shadow: inset 0 4px 0 var(--error);
     background: color-mix(in srgb, var(--error) 7%, var(--surface));
+}
+
+.user-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    color: inherit;
+    text-decoration: none;
+}
+
+.user-chip:hover,
+.user-chip.active {
+    border-color: var(--border-strong);
+    color: var(--text);
 }
 
 .user-chip {

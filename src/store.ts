@@ -15,10 +15,39 @@ export type HistoryEntry = {
     favorite: boolean
 }
 
+export type SessionLevel = 'full' | 'enroll'
+
 export type SessionRecord = {
     userName: string
     createdAt: string
     lastSeenAt: string
+    level: SessionLevel
+}
+
+export type StoredUser = {
+    name: string
+    data: unknown
+    createdAt: string
+}
+
+export type PasskeyRecord = {
+    id: string
+    userName: string
+    rpId: string
+    publicKey: string
+    counter: number
+    transports: string[]
+    label: string
+    createdAt: string
+    lastUsedAt: string | null
+}
+
+export type IdentityRecord = {
+    provider: string
+    subject: string
+    userName: string
+    email: string | null
+    createdAt: string
 }
 
 export type OperationState = 'running' | 'done' | 'failed' | 'rolled-back' | 'interrupted'
@@ -124,6 +153,35 @@ const schema = `
         updated_at TEXT NOT NULL,
         PRIMARY KEY (connection_id, database_name)
     );
+    CREATE TABLE IF NOT EXISTS users (
+        name TEXT PRIMARY KEY,
+        data TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS user_security (
+        user_name TEXT PRIMARY KEY,
+        data TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS passkeys (
+        id TEXT PRIMARY KEY,
+        user_name TEXT NOT NULL,
+        rp_id TEXT NOT NULL,
+        public_key TEXT NOT NULL,
+        counter INTEGER NOT NULL,
+        transports TEXT NOT NULL,
+        label TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        last_used_at TEXT
+    );
+    CREATE TABLE IF NOT EXISTS identities (
+        provider TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        user_name TEXT NOT NULL,
+        email TEXT,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (provider, subject)
+    );
     CREATE TABLE IF NOT EXISTS query_baselines (
         connection_id TEXT NOT NULL,
         database_name TEXT NOT NULL,
@@ -170,7 +228,32 @@ export const createStore = (path: string) => {
     const db = openDatabase(path)
     db.pragma('journal_mode = WAL')
     db.exec(schema)
+
+    if (! (db.prepare('PRAGMA table_info(sessions)').all() as Array<{
+        name: string
+    }>).some((column) => column.name === 'level')) {
+        db.exec('ALTER TABLE sessions ADD COLUMN level TEXT NOT NULL DEFAULT \'full\'')
+    }
+
     const now = () => new Date().toISOString()
+    const mapPasskey = (row: Record<string, unknown>): PasskeyRecord => ({
+        id: String(row.id),
+        userName: String(row.user_name),
+        rpId: String(row.rp_id),
+        publicKey: String(row.public_key),
+        counter: Number(row.counter),
+        transports: JSON.parse(String(row.transports)) as string[],
+        label: String(row.label),
+        createdAt: String(row.created_at),
+        lastUsedAt: row.last_used_at === null ? null : String(row.last_used_at),
+    })
+    const mapIdentity = (row: Record<string, unknown>): IdentityRecord => ({
+        provider: String(row.provider),
+        subject: String(row.subject),
+        userName: String(row.user_name),
+        email: row.email === null ? null : String(row.email),
+        createdAt: String(row.created_at),
+    })
 
     return {
         close: () => db.close(),
@@ -201,22 +284,112 @@ export const createStore = (path: string) => {
             db.prepare('UPDATE history SET favorite = ? WHERE id = ? AND connection_id = ?')
                 .run(favorite ? 1 : 0, id, connectionId)
         },
-        createSession: (hash: string, userName: string): void => {
-            db.prepare('INSERT INTO sessions (token_hash, user_name, created_at, last_seen_at) VALUES (?, ?, ?, ?)')
-                .run(hash, userName, now(), now())
+        createSession: (hash: string, userName: string, level: SessionLevel = 'full'): void => {
+            db.prepare(`
+                INSERT INTO sessions (token_hash, user_name, created_at, last_seen_at, level) VALUES (?, ?, ?, ?, ?)
+            `).run(hash, userName, now(), now(), level)
         },
         findSession: (hash: string): SessionRecord | null => {
             const row = db.prepare('SELECT * FROM sessions WHERE token_hash = ?').get(hash) as {
                 user_name: string
                 created_at: string
                 last_seen_at: string
+                level: SessionLevel
             } | undefined
 
             return row === undefined ? null : {
                 userName: row.user_name,
                 createdAt: row.created_at,
                 lastSeenAt: row.last_seen_at,
+                level: row.level,
             }
+        },
+        setSessionLevel: (hash: string, level: SessionLevel): void => {
+            db.prepare('UPDATE sessions SET level = ? WHERE token_hash = ?').run(level, hash)
+        },
+        deleteUserSessions: (userName: string, exceptHash: string | null = null): void => {
+            db.prepare('DELETE FROM sessions WHERE user_name = ? AND token_hash IS NOT ?').run(userName, exceptHash)
+        },
+        listUsers: (): StoredUser[] => (db.prepare('SELECT name, data, created_at FROM users ORDER BY name').all() as
+            Array<{
+                name: string
+                data: string
+                created_at: string
+            }>).map((row) => ({
+            name: row.name,
+            data: JSON.parse(row.data) as unknown,
+            createdAt: row.created_at,
+        })),
+        writeUser: (name: string, data: unknown): void => {
+            db.prepare(`
+                INSERT INTO users (name, data, created_at, updated_at) VALUES (?, ?, ?, ?)
+                ON CONFLICT (name) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at
+            `).run(name, JSON.stringify(data), now(), now())
+        },
+        deleteUser: (name: string): void => {
+            db.transaction(() => {
+                for (const table of ['users', 'user_security', 'passkeys', 'identities', 'sessions']) {
+                    const column = table === 'users' ? 'name' : 'user_name'
+                    db.prepare(`DELETE FROM ${table} WHERE ${column} = ?`).run(name)
+                }
+            })()
+        },
+        readSecurity: (userName: string): unknown => {
+            const row = db.prepare('SELECT data FROM user_security WHERE user_name = ?').get(userName) as DataRow
+                | undefined
+
+            return row === undefined ? null : JSON.parse(row.data) as unknown
+        },
+        writeSecurity: (userName: string, data: unknown): void => {
+            db.prepare(`
+                INSERT INTO user_security (user_name, data) VALUES (?, ?)
+                ON CONFLICT (user_name) DO UPDATE SET data = excluded.data
+            `).run(userName, JSON.stringify(data))
+        },
+        listPasskeys: (userName: string): PasskeyRecord[] => (db.prepare(`
+            SELECT * FROM passkeys WHERE user_name = ? ORDER BY created_at
+        `).all(userName) as Array<Record<string, unknown>>).map(mapPasskey),
+        findPasskey: (id: string): PasskeyRecord | null => {
+            const row = db.prepare('SELECT * FROM passkeys WHERE id = ?').get(id) as Record<string, unknown>
+                | undefined
+
+            return row === undefined ? null : mapPasskey(row)
+        },
+        addPasskey: (passkey: Omit<PasskeyRecord, 'createdAt' | 'lastUsedAt'>): void => {
+            db.prepare(`
+                INSERT INTO passkeys (id, user_name, rp_id, public_key, counter, transports, label, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            `).run(passkey.id, passkey.userName, passkey.rpId, passkey.publicKey, passkey.counter,
+                JSON.stringify(passkey.transports), passkey.label, now())
+        },
+        usePasskey: (id: string, counter: number): void => {
+            db.prepare('UPDATE passkeys SET counter = ?, last_used_at = ? WHERE id = ?').run(counter, now(), id)
+        },
+        deletePasskey: (userName: string, id: string): boolean => db.prepare(`
+            DELETE FROM passkeys WHERE user_name = ? AND id = ?
+        `).run(userName, id).changes > 0,
+        deletePasskeys: (userName: string): void => {
+            db.prepare('DELETE FROM passkeys WHERE user_name = ?').run(userName)
+        },
+        findIdentity: (provider: string, subject: string): IdentityRecord | null => {
+            const row = db.prepare('SELECT * FROM identities WHERE provider = ? AND subject = ?')
+                .get(provider, subject) as Record<string, unknown> | undefined
+
+            return row === undefined ? null : mapIdentity(row)
+        },
+        listIdentities: (userName: string): IdentityRecord[] => (db.prepare(`
+            SELECT * FROM identities WHERE user_name = ? ORDER BY provider
+        `).all(userName) as Array<Record<string, unknown>>).map(mapIdentity),
+        addIdentity: (identity: Omit<IdentityRecord, 'createdAt'>): void => {
+            db.prepare(`
+                INSERT INTO identities (provider, subject, user_name, email, created_at) VALUES (?, ?, ?, ?, ?)
+            `).run(identity.provider, identity.subject, identity.userName, identity.email, now())
+        },
+        deleteIdentity: (userName: string, provider: string, subject: string): boolean => db.prepare(`
+            DELETE FROM identities WHERE user_name = ? AND provider = ? AND subject = ?
+        `).run(userName, provider, subject).changes > 0,
+        deleteProviderIdentities: (provider: string): void => {
+            db.prepare('DELETE FROM identities WHERE provider = ?').run(provider)
         },
         touchSession: (hash: string): void => {
             db.prepare('UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?').run(now(), hash)

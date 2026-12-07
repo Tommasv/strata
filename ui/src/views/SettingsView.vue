@@ -16,6 +16,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { get, post, put, remove, type SettingsConnection, type SettingsView } from '../api'
 import ConnectionDialog from '../components/ConnectionDialog.vue'
 import EnvironmentBadge from '../components/EnvironmentBadge.vue'
+import UsersSettings from '../components/UsersSettings.vue'
 import { askConfirmation } from '../confirm'
 import { loadConnections, state } from '../state'
 
@@ -289,7 +290,7 @@ onMounted(async () => {
         <div class="empty-state">
             <span class="empty-icon"><Lock class="icon" /></span>
             <h3>Only an administrator can change settings</h3>
-            <p>Ask someone with <code>admin: true</code> in the connections file.</p>
+            <p>Ask an administrator to change them for you.</p>
             <RouterLink to="/" class="btn">Back to connections</RouterLink>
         </div>
     </div>
@@ -519,6 +520,8 @@ onMounted(async () => {
                     </li>
                 </ul>
             </section>
+
+            <UsersSettings :connections="view.connections" />
         </template>
 
         <ConnectionDialog
