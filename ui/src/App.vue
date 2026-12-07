@@ -94,12 +94,19 @@ watch([connectionId, () => state.connectionsLoaded], async ([id]) => {
 onMounted(async () => {
     window.addEventListener('keydown', onKey)
 
-    if (signingIn.value) {
+    if (signingIn.value || window.location.pathname === '/login') {
+        return
+    }
+
+    if (state.session?.setupRequired === true
+        || (state.session?.authRequired === true && state.session.user === null)) {
+        window.location.assign(`/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`)
+
         return
     }
 
     if (state.session?.level === 'enroll') {
-        if (route.path !== '/account') {
+        if (window.location.pathname !== '/account') {
             await router.replace('/account')
         }
 

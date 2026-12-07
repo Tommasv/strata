@@ -7,7 +7,7 @@
   log and asks for it to create the first administrator.
 - Passkeys (Touch ID, Windows Hello, security keys, iCloud Keychain, password managers) for signing in without a
   password, and an authenticator app (TOTP) with recovery codes as a second step. An administrator can require one
-  of them for everyone.
+  of them for everyone. The command line client asks for the code in a terminal or reads it from `STRATA_TOTP`.
 - Single sign-on with any OpenID Connect provider (Google, Microsoft, GitLab, Keycloak, Authentik, Okta…) and with
   GitHub or GitHub Enterprise: users matched by verified e-mail, allowed domains, users created on first sign-in,
   accounts connected from the new account page.

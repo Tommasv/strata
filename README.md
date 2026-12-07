@@ -633,7 +633,9 @@ sso:
 - Sessions live in `strata.sqlite` in the data directory, expire after `sessionHours` without activity and after 7
   days at the latest. Five wrong passwords or codes for one name, or twenty from one address, block signing in for
   15 minutes.
-- The command line client signs in with `STRATA_USER` and `STRATA_PASSWORD`.
+- The command line client signs in with `STRATA_USER` and `STRATA_PASSWORD`. A user with an authenticator app
+  also sets `STRATA_TOTP` to the current code (or a recovery code), or types it when asked in a terminal; passkeys
+  work only in a browser.
 
 Strata can run next to each project as one more service of its stack, with a single connection to the project's
 database by its service name:

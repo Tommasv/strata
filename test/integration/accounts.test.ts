@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 import { hashPassword } from '../../src/auth.js'
 import type { Config } from '../../src/config.js'
+import { signIn as cliSignIn } from '../../src/cli.js'
 import { createApp } from '../../src/http/app.js'
 import { createSsoClient } from '../../src/sso.js'
 import { createStore } from '../../src/store.js'
@@ -583,9 +584,62 @@ describe('a second sign-in step', () => {
     })
 })
 
+describe('the command line client', () => {
+    it('signs in with a code from the authenticator app and explains what is missing', async () => {
+        const context = setup()
+        await context.request('POST', '/api/settings/users', null, {
+            name: 'ana',
+            password,
+            admin: true,
+        })
+        const cookie = (await context.signIn('ana')).cookie
+        await context.request('POST', '/api/settings/users', cookie, {
+            name: 'bob',
+            password,
+        })
+        const started = (await context.request('POST', '/api/account/totp/start', cookie)).json()
+        const step = Math.floor(Date.now() / 30000)
+        await context.request('POST', '/api/account/totp/confirm', cookie, {
+            code: totpCode(started.secret, step),
+        })
+        const origin = await context.app.listen({
+            host: '127.0.0.1',
+            port: 0,
+        })
+        const env = (extra: Record<string, string> = {}) => ({
+            STRATA_USER: 'ana',
+            STRATA_PASSWORD: password,
+            ...extra,
+        })
+
+        await expect(cliSignIn(origin, env())).rejects.toThrow('set STRATA_TOTP')
+        await expect(cliSignIn(origin, env({
+            STRATA_TOTP: '000000',
+        }))).rejects.toThrow('Wrong code')
+        await expect(cliSignIn(origin, env({
+            STRATA_PASSWORD: 'wrong password',
+        }))).rejects.toThrow('Wrong name or password')
+
+        const session = await cliSignIn(origin, env({
+            STRATA_TOTP: totpCode(started.secret, step + 1),
+        }))
+
+        expect((await context.request('GET', '/api/session', session)).json().user).toBe('ana')
+        expect(await cliSignIn(origin, {})).toBeNull()
+
+        await context.request('PUT', '/api/settings/security', cookie, {
+            requireSecondFactor: true,
+        })
+
+        await expect(cliSignIn(origin, env({
+            STRATA_USER: 'bob',
+        }))).rejects.toThrow('has to set up a passkey')
+    })
+})
+
 describe('passkeys', () => {
     it('registers a passkey and signs in with it without a password', async () => {
-        const { request, cookie, signIn } = await (async () => {
+        const { app, request, cookie, signIn } = await (async () => {
             const context = setup()
             await context.request('POST', '/api/settings/users', null, {
                 name: 'ana',
@@ -668,6 +722,17 @@ describe('passkeys', () => {
             challengeId: strangerOptions.challengeId,
             response: stranger.authenticate(strangerOptions.options),
         })).statusCode).toBe(401)
+
+        const origin = await app.listen({
+            host: '127.0.0.1',
+            port: 0,
+        })
+
+        await expect(cliSignIn(origin, {
+            STRATA_USER: 'ana',
+            STRATA_PASSWORD: password,
+            STRATA_TOTP: '123456',
+        })).rejects.toThrow('works only in a browser')
     })
 })
 

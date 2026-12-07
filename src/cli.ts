@@ -482,31 +482,124 @@ const httpApi = (origin: string, cookie: string | null): Api => async (method, p
     return payload
 }
 
-const signIn = async (origin: string): Promise<string | null> => {
-    const name = process.env.STRATA_USER
-    const password = process.env.STRATA_PASSWORD
-
-    if (name === undefined || name === '' || password === undefined) {
-        return null
+type SignInAnswer = {
+    error?: string
+    level?: 'full' | 'enroll'
+    secondFactor?: {
+        token: string
+        totp: boolean
     }
+}
 
-    const response = await fetch(`${origin}/api/login`, {
+const postJson = async (url: string, body: object): Promise<{
+    response: Response
+    payload: SignInAnswer
+}> => {
+    const response = await fetch(url, {
         method: 'POST',
         headers: {
             'content-type': 'application/json',
             'x-strata': '1',
         },
-        body: JSON.stringify({
-            name,
-            password,
-        }),
+        body: JSON.stringify(body),
     })
 
-    if (! response.ok) {
-        throw new CliError(`Signing in as ${name} failed: HTTP ${response.status}`)
+    return {
+        response,
+        payload: await response.json() as SignInAnswer,
+    }
+}
+
+const sessionOf = (response: Response, payload: SignInAnswer, name: string): string => {
+    if (payload.level === 'enroll') {
+        throw new CliError(`${name} has to set up a passkey or an authenticator app first; open Strata in a browser`)
     }
 
-    return response.headers.get('set-cookie')?.split(';')[0] ?? null
+    const cookie = response.headers.get('set-cookie')?.split(';')[0] ?? ''
+
+    if (cookie === '') {
+        throw new CliError(`Signing in as ${name} failed: Strata did not start a session`)
+    }
+
+    return cookie
+}
+
+export const signIn = async (
+    origin: string,
+    env: Record<string, string | undefined> = process.env,
+    askCode: (() => Promise<string>) | null = null,
+): Promise<string | null> => {
+    const name = env.STRATA_USER
+    const password = env.STRATA_PASSWORD
+
+    if (name === undefined || name === '' || password === undefined) {
+        return null
+    }
+
+    const login = await postJson(`${origin}/api/login`, {
+        name,
+        password,
+    })
+
+    if (! login.response.ok) {
+        throw new CliError(`Signing in as ${name} failed: ${login.payload.error ?? `HTTP ${login.response.status}`}`)
+    }
+
+    const second = login.payload.secondFactor
+
+    if (second === undefined) {
+        return sessionOf(login.response, login.payload, name)
+    }
+
+    if (! second.totp) {
+        throw new CliError(`${name} confirms signing in with a passkey, which works only in a browser; add an `
+            + 'authenticator app on the account page to use the command line')
+    }
+
+    const code = env.STRATA_TOTP ?? (askCode === null ? '' : await askCode())
+
+    if (code.trim() === '') {
+        throw new CliError(`${name} signs in with a second step; set STRATA_TOTP to a code from the authenticator `
+            + 'app or to a recovery code')
+    }
+
+    const confirmed = await postJson(`${origin}/api/login/second-factor`, {
+        token: second.token,
+        code,
+    })
+
+    if (! confirmed.response.ok) {
+        throw new CliError(`Signing in as ${name} failed: ${confirmed.payload.error
+            ?? `HTTP ${confirmed.response.status}`}`)
+    }
+
+    return sessionOf(confirmed.response, confirmed.payload, name)
+}
+
+const askLine = async (label: string, hidden: boolean): Promise<string> => {
+    const prompt = createInterface({
+        input: process.stdin,
+        output: hidden
+            ? new Writable({
+                write: (_chunk, _encoding, callback) => callback(),
+            })
+            : process.stderr,
+        terminal: true,
+    })
+
+    if (hidden) {
+        process.stderr.write(label)
+    }
+
+    try {
+        return await prompt.question(hidden ? '' : label)
+    } finally {
+        prompt.close()
+
+        if (hidden) {
+            process.stderr.write('\n')
+        }
+    }
 }
 
 const readPassword = async (): Promise<string> => {
@@ -520,21 +613,7 @@ const readPassword = async (): Promise<string> => {
         return Buffer.concat(chunks).toString('utf8').replace(/\r?\n$/, '')
     }
 
-    const prompt = createInterface({
-        input: process.stdin,
-        output: new Writable({
-            write: (_chunk, _encoding, callback) => callback(),
-        }),
-        terminal: true,
-    })
-    process.stderr.write('Password: ')
-
-    try {
-        return await prompt.question('')
-    } finally {
-        prompt.close()
-        process.stderr.write('\n')
-    }
+    return askLine('Password: ', true)
 }
 
 const main = async (argv: string[]): Promise<void> => {
@@ -545,8 +624,9 @@ const main = async (argv: string[]): Promise<void> => {
     }
 
     const origin = process.env.STRATA_URL ?? `http://127.0.0.1:${process.env.STRATA_PORT ?? '80'}`
+    const askCode = process.stdin.isTTY ? () => askLine('Code from the authenticator app: ', false) : null
 
-    await run(argv, httpApi(origin, await signIn(origin)), (line) => {
+    await run(argv, httpApi(origin, await signIn(origin, process.env, askCode)), (line) => {
         console.log(line)
     })
 }

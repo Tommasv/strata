@@ -853,11 +853,14 @@ a.btn.disabled {
     min-width: 0;
 }
 
-.text strong,
-.text span {
+.text strong {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+
+.text span {
+    overflow-wrap: anywhere;
 }
 
 .totp-setup {

@@ -63,10 +63,10 @@ const submitPassword = async () => {
 
         if (result.secondFactor !== undefined) {
             second.value = result.secondFactor
-            useRecovery.value = ! result.secondFactor.totp
+            useRecovery.value = false
             busy.value = null
 
-            if (result.secondFactor.totp || ! result.secondFactor.passkey) {
+            if (result.secondFactor.totp) {
                 await nextTick()
                 codeInput.value?.focus()
             }
@@ -144,7 +144,8 @@ const back = () => {
 }
 
 onMounted(() => {
-    if (state.session !== null && ! setup.value && (! state.session.authRequired || state.session.user !== null)) {
+    if (state.session !== null && ! setup.value && error.value === null
+        && (! state.session.authRequired || state.session.user !== null)) {
         window.location.assign(target())
 
         return
@@ -176,10 +177,12 @@ onMounted(() => {
                     <div>
                         <strong>Confirm it’s you</strong>
                         <p class="muted small">
-                            {{ second.passkey && ! second.totp
-                                ? 'Use your passkey, or a recovery code if you lost it.'
-                                : useRecovery
-                                    ? 'Enter one of the recovery codes you saved.'
+                            {{ useRecovery
+                                ? 'Enter one of the recovery codes you saved.'
+                                : second.passkey && passkeys
+                                    ? second.totp
+                                        ? 'Use your passkey or the 6-digit code from your authenticator app.'
+                                        : 'Use your passkey to finish signing in.'
                                     : 'Enter the 6-digit code from your authenticator app.' }}
                         </p>
                     </div>
@@ -195,7 +198,10 @@ onMounted(() => {
                     <Fingerprint v-else class="icon-sm" />
                     Use passkey
                 </button>
-                <template v-if="second.totp || useRecovery">
+                <div v-if="second.passkey && ! passkeys && ! second.totp" class="callout error">
+                    Passkeys need a host name. Open Strata at localhost or its domain instead of an IP address.
+                </div>
+                <template v-if="second.totp">
                     <label class="field">
                         <span class="label">{{ useRecovery ? 'Recovery code' : 'Code' }}</span>
                         <input
@@ -225,14 +231,12 @@ onMounted(() => {
                 <div class="links">
                     <button type="button" class="link" @click="back">Back</button>
                     <button
-                        v-if="second.totp || second.passkey"
+                        v-if="second.totp"
                         type="button"
                         class="link"
                         @click="useRecovery = ! useRecovery; code = ''"
                     >
-                        {{ useRecovery
-                            ? second.totp ? 'Use the authenticator app' : 'Hide recovery code'
-                            : 'Use a recovery code' }}
+                        {{ useRecovery ? 'Use the authenticator app' : 'Use a recovery code' }}
                     </button>
                 </div>
             </form>
