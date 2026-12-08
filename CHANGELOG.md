@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.4.0 – 2026-12-08
+
+- Migration check for MariaDB and MySQL: for every statement of a migration (pasted, opened as files or a folder)
+  Strata says whether the server changes the table instantly, in place, by a rebuild or by a copy that blocks writes,
+  based on the server version and the real size of the tables, with a time estimate. It also flags new NOT NULL
+  columns without a default, lossy type changes, dropped columns and indexes that queries use, foreign keys, renames,
+  unique indexes, repeated rebuilds and large unbatched UPDATEs, and suggests a safer form with ALGORITHM and LOCK or
+  in steps. The behaviour was measured on MariaDB 10.6, 10.11 and 11.4 and MySQL 8.0 and 8.4; every rule is described
+  with a bad and a good example in `docs/migration-rules.md`. `strata migration-check` does the same from a script,
+  exits with 1 on a problem and prints JSON with `--json`; `--server mysql:8.4` checks without a connection.
+- Collected queries for MariaDB on the Slow queries tab: turned on per database (off by default), Strata keeps the
+  queries for 30 days with count, total, average and longest time and the indexes each shape uses, from
+  performance_schema digests or the slow query log. Mark a change, or try an index from the advisor, to compare every
+  query before and after it. Index health lists duplicate indexes and indexes no collected query used.
+- The query list on the Slow queries tab fits a phone screen.
+
 ## 0.3.2 – 2026-12-07
 
 - Security: a sign-in provider no longer connects itself by e-mail to an administrator or to a user with a passkey or
