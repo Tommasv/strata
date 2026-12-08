@@ -8,10 +8,11 @@ import {
     post,
     uploadFile,
     uploadSql,
-    type AnonymizedColumn,
     type ImportProgress,
+    type ImportResult,
     type TableSummary,
 } from '../api'
+import AnonymizeReport from '../components/AnonymizeReport.vue'
 import { askConfirmation } from '../confirm'
 import { bytes } from '../format'
 import { featuresOf } from '../state'
@@ -34,7 +35,9 @@ const error = ref<string | null>(null)
 const busy = ref(false)
 const saveState = ref(true)
 const anonymize = ref(false)
-const anonymized = ref<AnonymizedColumn[] | null>(null)
+const anonymizedState = ref(true)
+const rulesFile = ref<File | null>(null)
+const anonymized = ref<ImportResult | null>(null)
 const canAnonymize = computed(() => featuresOf(connection).anonymize)
 const uploaded = ref(0)
 const progress = ref<ImportProgress | null>(null)
@@ -52,8 +55,8 @@ const importSql = async () => {
         message: `Every statement of the file (${bytes(sqlFile.value.size)}) runs in ${database}.`
             + (saveState.value ? ' The current state is saved first, so you can restore it.' : '')
             + (anonymize.value
-                ? ' Afterwards the personal data Strata recognises in the whole database is replaced with made-up '
-                    + 'values.'
+                ? ' The file is imported into a hidden working database first; personal data is replaced there '
+                    + 'and only then the tables move to this database.'
                 : ''),
         action: 'Import',
         expected: database,
@@ -75,6 +78,8 @@ const importSql = async () => {
         const result = await uploadSql(connection, database, sqlFile.value, {
             saveState: saveState.value,
             anonymize: canAnonymize.value && anonymize.value,
+            rulesFile: rulesFile.value,
+            anonymizedState: anonymizedState.value,
             onUpload: (loaded) => {
                 uploaded.value = loaded
             },
@@ -84,7 +89,7 @@ const importSql = async () => {
         })
         message.value = `Imported ${bytes(result.bytes)} (${result.tables} tables) in `
             + `${(result.durationMs / 1000).toFixed(1)} s.${saveState.value ? ' The previous state is in States.' : ''}`
-        anonymized.value = result.anonymized ?? null
+        anonymized.value = result.anonymized === undefined ? null : result
     } catch (failure) {
         error.value = (failure as Error).message
     } finally {
@@ -141,24 +146,16 @@ onMounted(async () => {
             <CircleCheck class="icon" />
             <div class="result">
                 <span>{{ message }}</span>
-                <template v-if="anonymized">
-                    <span v-if="anonymized.length === 0">
-                        No personal data was recognised; check the tables and anonymize a copy if needed.
-                    </span>
-                    <template v-else>
-                        <span>
-                            Anonymized {{ anonymized.length }} columns. Columns Strata did not recognise stay as they
-                            were.
-                        </span>
-                        <span class="columns">
-                            <code v-for="item in anonymized" :key="`${item.table}.${item.column}`" class="chip">
-                                {{ item.table }}.{{ item.column }} · {{ item.rule }}
-                            </code>
-                        </span>
-                    </template>
-                </template>
             </div>
         </div>
+        <section v-if="anonymized?.anonymized" class="card report-card">
+            <AnonymizeReport
+                :report="anonymized.anonymized"
+                :database="database"
+                :state-saved="anonymized.stateSaved ?? null"
+                :state-error="anonymized.stateError ?? null"
+            />
+        </section>
         <div v-if="error" class="callout error"><CircleAlert class="icon" />{{ error }}</div>
         <div class="grid">
             <section class="card panel">
@@ -205,13 +202,25 @@ onMounted(async () => {
                     <label v-if="canAnonymize" class="switch">
                         <input v-model="anonymize" type="checkbox">
                         <span class="track" />
-                        Anonymize personal data after the import
+                        Replace personal data before it is stored
                     </label>
-                    <p v-if="canAnonymize && anonymize" class="faint small">
-                        Right after the import, columns recognised as e-mails, names, phones, addresses, IPs, birth
-                        dates, passwords and IBANs in the whole database get made-up values. Check the result; other
-                        columns stay as they are.
-                    </p>
+                    <template v-if="canAnonymize && anonymize">
+                        <label class="file">
+                            <input type="file" accept=".yaml,.yml" @change="rulesFile = pick($event)">
+                            <span v-if="rulesFile">Rules: {{ rulesFile.name }}</span>
+                            <span v-else>Rules file (optional, strata-anonymize.yaml)</span>
+                        </label>
+                        <label class="switch">
+                            <input v-model="anonymizedState" type="checkbox">
+                            <span class="track" />
+                            Save the result as a state
+                        </label>
+                        <p class="faint small">
+                            Columns recognised by name or by their data (e-mails, names, phones, addresses, company
+                            and VAT IDs, bank accounts, passwords, tokens) get made-up values; a rules file decides
+                            first. The report lists what was replaced and what looks personal but stayed.
+                        </p>
+                    </template>
                     <div v-if="busy && sqlFile" class="import-progress">
                         <div class="progress">
                             <span
@@ -357,23 +366,14 @@ onMounted(async () => {
     width: 1px;
     height: 1px;
 }
+.report-card {
+    padding: 16px;
+}
+
 .result {
     display: flex;
     flex-direction: column;
     gap: 6px;
-}
-
-.columns {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px;
-}
-
-.chip {
-    padding: 1px 6px;
-    border-radius: 6px;
-    background: var(--surface);
-    font-size: 12px;
 }
 
 .import-progress {

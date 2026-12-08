@@ -1,5 +1,6 @@
 import type { Readable } from 'node:stream'
 import type { AdvisorReport } from '../advisor/types.js'
+import type { AnonymizeReport, AnonymizeResult, ColumnSamples, RuleResolver, SourcedRule } from './anonymize.js'
 import type { ConnectionConfig, EngineKind } from '../config.js'
 import type {
     AlterPlan,
@@ -116,10 +117,10 @@ export type Session = {
     state: string | null
 }
 
-export type AnonymizeColumnRule = {
-    table: string
-    column: string
-    rule: string
+export type AnonymizeColumnRule = SourcedRule
+
+export type AnonymizedImport = ImportResult & {
+    anonymized: AnonymizeReport
 }
 
 export type StateDriver = {
@@ -134,7 +135,7 @@ export type StateDriver = {
     compare: (snapshot: StateSummary, against: StateSummary | null) => Promise<TableComparison[]>
     sessions: (database: string) => Promise<Session[]>
     duplicate: (source: string, target: string, rules: AnonymizeColumnRule[] | null, task: StateTask)
-    => Promise<void>
+    => Promise<AnonymizeResult | null>
     undoDuplicate: (target: string) => Promise<void>
     rename: (source: string, target: string) => Promise<void>
 }
@@ -204,7 +205,14 @@ export type Engine = {
     importSql: (database: string, input: Readable, onProgress: (progress: ImportProgress) => void)
     => Promise<ImportResult>
     dumpDatabase: (database: string, compression: Compression) => Readable
-    anonymize: (database: string, rules: AnonymizeColumnRule[]) => Promise<void>
+    anonymize: (database: string, rules: AnonymizeColumnRule[]) => Promise<AnonymizeResult>
+    sampleColumns: (database: string, tables: Map<string, string[]>) => Promise<ColumnSamples>
+    importAnonymized?: (
+        database: string,
+        input: Readable,
+        onProgress: (progress: ImportProgress) => void,
+        resolve: RuleResolver,
+    ) => Promise<AnonymizedImport>
     advise: (request: AdviseRequest, timeoutSeconds: number, fullScanThreshold: number) => Promise<AdvisorReport>
     tryIndex: (database: string, indexSql: string) => Promise<TriedIndex>
     dropIndex: (database: string, table: string, indexName: string) => Promise<void>

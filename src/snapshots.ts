@@ -9,6 +9,7 @@ import type {
     TableComparison,
 } from './drivers/engine.js'
 import { newSnapshotId, SnapshotError } from './drivers/mariadb/snapshots.js'
+import type { AnonymizeReport } from './drivers/anonymize.js'
 import type { RowDiff } from './drivers/types.js'
 import type { Operation, Store } from './store.js'
 
@@ -274,14 +275,38 @@ export const createSnapshotService = (
                 operations: store.listOperations(engine.config.id, database).map(view),
             }
         },
-        duplicate: (engine: Engine, source: string, target: string, rules: AnonymizeColumnRule[] | null): string => {
+        duplicate: (
+            engine: Engine,
+            source: string,
+            target: string,
+            rules: AnonymizeColumnRule[] | null,
+            extra: Pick<AnonymizeReport, 'suspects' | 'missing' | 'kept'> | null = null,
+            stateName: string | null = null,
+        ): string => {
             assertWritable(engine.config, target)
 
             return run(engine, {
                 kind: rules === null ? 'duplicate' : 'anonymize',
                 database: source,
                 snapshotId: null,
-            }, (id, state) => engine.states.duplicate(source, target, rules, taskFor(id, state)), undoDuplicate(engine))
+            }, async (id, state) => {
+                const result = await engine.states.duplicate(source, target, rules, taskFor(id, state))
+                const report = result === null ? null : {
+                    ...result,
+                    suspects: extra?.suspects ?? [],
+                    missing: extra?.missing ?? [],
+                    kept: extra?.kept ?? [],
+                }
+                const saved = stateName === null ? null : await self.wait(self.save(engine, target, stateName, ''))
+                store.updateOperation(id, {
+                    detail: {
+                        ...store.getOperation(id)?.detail,
+                        report,
+                        stateSaved: saved === null ? null : saved.state === 'done',
+                        stateError: saved?.error ?? null,
+                    },
+                })
+            }, undoDuplicate(engine))
         },
         rename: async (engine: Engine, source: string, target: string, confirmText: string | undefined):
             Promise<void> => {

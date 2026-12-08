@@ -1,9 +1,24 @@
 <script setup lang="ts">
-import { CircleAlert, Copy, PenLine, ShieldCheck, X } from 'lucide-vue-next'
+import { ChevronDown, CircleAlert, Copy, Download, FileUp, PenLine, ShieldCheck, X } from 'lucide-vue-next'
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import {
+    downloadText,
+    keepRule,
+    ruleLabels,
+    rulesFileName,
+    rulesFileText,
+    sourceLabels,
+    type AnonymizeReport as Report,
+    type ColumnName,
+    type ColumnRule,
+    type RuleSource,
+    type SourcedRule,
+    type SuspectColumn,
+} from '../anonymize'
 import { base, get, post, waitForOperation, type Operation } from '../api'
 import { loadDatabases } from '../state'
+import AnonymizeReport from './AnonymizeReport.vue'
 
 const props = defineProps<{
     connection: string
@@ -15,43 +30,30 @@ const emit = defineEmits<{
     close: []
 }>()
 
-type RuleRow = {
-    table: string
-    column: string
+type RuleRow = ColumnName & {
     columnType: string
     rule: string
-    enabled: boolean
+    source: RuleSource | null
+}
+
+type ColumnInfo = ColumnName & {
+    columnType: string
 }
 
 type AnonymizeInfo = {
     rules: string[]
-    detected: Array<{
-        table: string
-        column: string
-        rule: string
+    detected: Array<SourcedRule & {
         columnType: string
     }>
-    columns: Array<{
-        table: string
-        column: string
-        columnType: string
-    }>
+    suspects: SuspectColumn[]
+    columns: ColumnInfo[]
 }
 
-const ruleLabels: Record<string, string> = {
-    email: 'E-mail',
-    phone: 'Phone',
-    firstName: 'First name',
-    lastName: 'Last name',
-    fullName: 'Full name',
-    street: 'Street',
-    city: 'City',
-    zip: 'Postcode',
-    ip: 'IP address',
-    birthDate: 'Birth date',
-    password: 'Password hash',
-    iban: 'Bank account',
-    clear: 'Empty text',
+type RulesFileAnswer = {
+    rules: SourcedRule[]
+    missing: ColumnRule[]
+    kept: ColumnName[]
+    suspects: SuspectColumn[]
 }
 
 const router = useRouter()
@@ -63,8 +65,17 @@ const running = ref<Operation | null>(null)
 const busy = ref(false)
 const info = ref<AnonymizeInfo | null>(null)
 const rows = ref<RuleRow[]>([])
+const missing = ref<ColumnRule[]>([])
+const loadedFile = ref<string | null>(null)
+const saveState = ref(true)
 const extraColumn = ref('')
+const report = ref<{
+    report: Report
+    stateSaved: boolean | null
+    stateError: string | null
+} | null>(null)
 const input = ref<HTMLInputElement | null>(null)
+const fileInput = ref<HTMLInputElement | null>(null)
 const validName = computed(() => /^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/.test(target.value)
     && target.value !== props.database)
 const titles = {
@@ -79,11 +90,38 @@ const descriptions = {
     anonymize: 'Creates a copy in which personal data is replaced with made-up values. The original stays '
         + 'untouched and nothing leaves this server.',
 }
+const replaced = computed(() => rows.value.filter((row) => row.rule !== '' && row.rule !== keepRule))
+const undecided = computed(() => rows.value.filter((row) => row.rule === '').length)
 const canSubmit = computed(() => validName.value && ! busy.value
     && (props.mode !== 'rename' || confirmText.value === props.database)
-    && (props.mode !== 'anonymize' || rows.value.some((row) => row.enabled)))
+    && (props.mode !== 'anonymize' || replaced.value.length > 0))
 const extraCandidates = computed(() => (info.value?.columns ?? []).filter((column) => ! rows.value
     .some((row) => row.table === column.table && row.column === column.column)))
+const typeOf = (item: ColumnName): string => info.value?.columns
+    .find((column) => column.table === item.table && column.column === item.column)?.columnType ?? ''
+
+const buildRows = (rules: SourcedRule[], kept: ColumnName[], suspects: SuspectColumn[]): RuleRow[] => [
+    ...suspects.map((item) => ({
+        table: item.table,
+        column: item.column,
+        columnType: typeOf(item),
+        rule: '',
+        source: null,
+    })),
+    ...rules.map((item) => ({
+        table: item.table,
+        column: item.column,
+        columnType: typeOf(item),
+        rule: item.rule,
+        source: item.source,
+    })),
+    ...kept.map((item) => ({
+        ...item,
+        columnType: typeOf(item),
+        rule: keepRule,
+        source: 'file' as const,
+    })),
+]
 
 const addExtra = () => {
     const column = extraCandidates.value.find((item) => `${item.table}.${item.column}` === extraColumn.value)
@@ -92,10 +130,47 @@ const addExtra = () => {
         rows.value.push({
             ...column,
             rule: 'clear',
-            enabled: true,
+            source: 'manual',
         })
         extraColumn.value = ''
     }
+}
+
+const loadFile = async (event: Event) => {
+    const element = event.target as HTMLInputElement
+    const file = element.files?.[0]
+    element.value = ''
+
+    if (file === undefined) {
+        return
+    }
+
+    error.value = null
+
+    try {
+        const answer = await post<RulesFileAnswer>(`${base(props.connection, props.database)}/anonymize/rules-file`, {
+            text: await file.text(),
+        })
+        rows.value = buildRows(answer.rules, answer.kept, answer.suspects)
+        missing.value = answer.missing
+        loadedFile.value = file.name
+    } catch (failure) {
+        error.value = (failure as Error).message
+    }
+}
+
+const downloadRules = () => downloadText(rulesFileName, rulesFileText(rows.value
+    .filter((row) => row.rule !== '')
+    .map((row) => ({
+        table: row.table,
+        column: row.column,
+        rule: row.rule,
+    })), props.database))
+
+const open = async () => {
+    await loadDatabases(props.connection)
+    emit('close')
+    await router.push(`/c/${props.connection}/db/${target.value}`)
 }
 
 const submit = async () => {
@@ -116,20 +191,46 @@ const submit = async () => {
         } else {
             const response = await post<{
                 operationId: string
-            }>(`${root}/${props.mode === 'duplicate' ? 'duplicate' : 'anonymize'}`, {
-                target: target.value,
-                rules: rows.value.filter((row) => row.enabled).map((row) => ({
-                    table: row.table,
-                    column: row.column,
-                    rule: row.rule,
-                })),
-            })
+            }>(`${root}/${props.mode === 'duplicate' ? 'duplicate' : 'anonymize'}`, props.mode === 'duplicate'
+                ? {
+                    target: target.value,
+                }
+                : {
+                    target: target.value,
+                    rules: replaced.value.map((row) => ({
+                        table: row.table,
+                        column: row.column,
+                        rule: row.rule,
+                        source: row.source ?? 'manual',
+                    })),
+                    kept: rows.value.filter((row) => row.rule === keepRule).map((row) => ({
+                        table: row.table,
+                        column: row.column,
+                    })),
+                    missing: missing.value,
+                    saveState: saveState.value,
+                })
             const result = await waitForOperation(response.operationId, (operation) => {
                 running.value = operation
             })
 
             if (result.state !== 'done') {
                 throw new Error(result.error ?? `The ${props.mode} was rolled back`)
+            }
+
+            const detail = result.detail ?? {}
+
+            if (props.mode === 'anonymize' && detail.report !== undefined && detail.report !== null) {
+                report.value = {
+                    report: detail.report as Report,
+                    stateSaved: typeof detail.stateSaved === 'boolean' ? detail.stateSaved : null,
+                    stateError: typeof detail.stateError === 'string' ? detail.stateError : null,
+                }
+                busy.value = false
+                running.value = null
+                await loadDatabases(props.connection)
+
+                return
             }
         }
     } catch (failure) {
@@ -140,18 +241,17 @@ const submit = async () => {
         return
     }
 
-    await loadDatabases(props.connection)
-    emit('close')
-    await router.push(`/c/${props.connection}/db/${target.value}`)
+    await open()
 }
 
 onMounted(async () => {
     if (props.mode === 'anonymize') {
-        info.value = await get<AnonymizeInfo>(`${base(props.connection, props.database)}/anonymize`)
-        rows.value = info.value.detected.map((item) => ({
-            ...item,
-            enabled: true,
-        }))
+        try {
+            info.value = await get<AnonymizeInfo>(`${base(props.connection, props.database)}/anonymize`)
+            rows.value = buildRows(info.value.detected, [], info.value.suspects)
+        } catch (failure) {
+            error.value = (failure as Error).message
+        }
     }
 
     await nextTick()
@@ -183,7 +283,7 @@ onMounted(async () => {
                 </button>
             </div>
 
-            <label class="field">
+            <label v-if="report === null" class="field">
                 <span class="label">{{ mode === 'rename' ? 'New name' : 'Name of the copy' }}</span>
                 <input
                     ref="input"
@@ -195,30 +295,57 @@ onMounted(async () => {
                 >
             </label>
 
-            <template v-if="mode === 'anonymize'">
+            <template v-if="mode === 'anonymize' && report === null">
                 <div class="field">
-                    <span class="label">Columns to replace</span>
-                    <div v-if="info === null" class="skeleton" />
-                    <div v-else class="rules scroll">
+                    <div class="label-row">
+                        <span class="label">Columns to replace</span>
+                        <span class="spacer" />
+                        <input ref="fileInput" type="file" accept=".yaml,.yml" hidden @change="loadFile">
+                        <button type="button" class="btn ghost small-btn" :disabled="busy" @click="fileInput?.click()">
+                            <FileUp class="icon-sm" />Load rules file
+                        </button>
+                        <button
+                            type="button"
+                            class="btn ghost small-btn"
+                            :disabled="busy || rows.length === 0"
+                            @click="downloadRules"
+                        >
+                            <Download class="icon-sm" />Download
+                        </button>
+                    </div>
+                    <div v-if="info === null && error === null" class="skeleton" />
+                    <div v-else-if="info" class="rules scroll">
                         <p v-if="rows.length === 0" class="muted small empty">
-                            No personal columns were recognised by name. Add them below.
+                            No personal columns were recognised by name or by their data. Add them below.
                         </p>
-                        <label v-for="row in rows" :key="`${row.table}.${row.column}`" class="rule">
-                            <input v-model="row.enabled" type="checkbox">
-                            <span class="mono column">{{ row.table }}.{{ row.column }}</span>
-                            <span class="faint small type">{{ row.columnType }}</span>
+                        <div
+                            v-for="row in rows"
+                            :key="`${row.table}.${row.column}`"
+                            class="rule"
+                            :class="{ undecided: row.rule === '', kept: row.rule === keepRule }"
+                        >
+                            <span class="column-cell">
+                                <span class="mono column">{{ row.table }}.{{ row.column }}</span>
+                                <span class="faint small">{{ row.columnType }}</span>
+                            </span>
+                            <span v-if="row.rule === ''" class="tag warning-tag">check</span>
+                            <span v-else-if="row.source" class="tag">{{ sourceLabels[row.source] }}</span>
+                            <span v-else />
                             <span class="select">
-                                <select v-model="row.rule">
+                                <select v-model="row.rule" :aria-label="`Rule for ${row.table}.${row.column}`">
+                                    <option v-if="row.rule === ''" value="">Leave as it is…</option>
                                     <option v-for="rule in info.rules" :key="rule" :value="rule">
                                         {{ ruleLabels[rule] ?? rule }}
                                     </option>
+                                    <option :value="keepRule">{{ ruleLabels[keepRule] }}</option>
                                 </select>
+                                <ChevronDown class="icon-sm chevron" />
                             </span>
-                        </label>
+                        </div>
                     </div>
                     <div v-if="info" class="add-row">
                         <span class="select grow">
-                            <select v-model="extraColumn">
+                            <select v-model="extraColumn" aria-label="Add another column">
                                 <option value="">Add another column…</option>
                                 <option
                                     v-for="column in extraCandidates"
@@ -228,15 +355,45 @@ onMounted(async () => {
                                     {{ column.table }}.{{ column.column }} ({{ column.columnType }})
                                 </option>
                             </select>
+                            <ChevronDown class="icon-sm chevron" />
                         </span>
                         <button type="button" class="btn" :disabled="extraColumn === ''" @click="addExtra">Add</button>
                     </div>
+                    <p v-if="loadedFile" class="faint small">
+                        Rules from {{ loadedFile }}; other columns as recognised.
+                    </p>
+                    <div v-if="missing.length > 0" class="callout warning">
+                        <CircleAlert class="icon" />
+                        <span>
+                            The rules file names columns that do not exist:
+                            <code v-for="item in missing" :key="`${item.table}.${item.column}`" class="chip">
+                                {{ item.table }}.{{ item.column }}
+                            </code>
+                        </span>
+                    </div>
                     <p class="faint small">
-                        Values are replaced consistently (the same e-mail gets the same fake e-mail everywhere), NULL
-                        and empty values stay empty, password hashes become the hash of „password“.
+                        <template v-if="undecided > 0">
+                            {{ undecided }} {{ undecided === 1 ? 'column looks' : 'columns look' }} personal by name or
+                            data: pick a rule or „Keep“.
+                        </template>
+                        The same value gets the same replacement everywhere, unique columns stay unique, e-mails end
+                        with @example.test, NULL and empty values stay empty. Only counts are reported.
                     </p>
                 </div>
+                <label class="switch">
+                    <input v-model="saveState" type="checkbox" :disabled="busy">
+                    <span class="track" />
+                    Save the copy as a state
+                </label>
             </template>
+
+            <AnonymizeReport
+                v-if="report"
+                :report="report.report"
+                :database="database"
+                :state-saved="report.stateSaved"
+                :state-error="report.stateError"
+            />
 
             <label v-if="mode === 'rename'" class="field">
                 <span class="label">Type <code class="inline-code">{{ database }}</code> to confirm</span>
@@ -260,7 +417,11 @@ onMounted(async () => {
 
             <div v-if="error" class="callout error"><CircleAlert class="icon" />{{ error }}</div>
 
-            <div class="actions">
+            <div v-if="report" class="actions">
+                <button type="button" class="btn" @click="emit('close')">Close</button>
+                <button type="button" class="btn primary" @click="open">Open {{ target }}</button>
+            </div>
+            <div v-else class="actions">
                 <button type="button" class="btn" :disabled="busy" @click="emit('close')">Cancel</button>
                 <button type="submit" class="btn primary" :disabled="! canSubmit">
                     {{ busy ? 'Working…' : titles[mode] }}
@@ -347,12 +508,53 @@ h3 {
     border-radius: var(--radius-sm);
 }
 
+.label-row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.small-btn {
+    height: 28px;
+    padding: 0 8px;
+    font-size: 12.5px;
+}
+
 .rule {
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto 150px;
+    grid-template-columns: minmax(0, 1fr) auto 170px;
     align-items: center;
     gap: 10px;
     padding: 6px 10px;
+}
+
+.rule.undecided {
+    background: var(--warning-soft, transparent);
+}
+
+.rule.kept .column {
+    color: var(--faint);
+}
+
+.column-cell {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+}
+
+.tag {
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--surface-2);
+    color: var(--text-2);
+    font-size: 11.5px;
+    white-space: nowrap;
+}
+
+.warning-tag {
+    background: var(--warning-soft, var(--surface-2));
+    color: var(--warning-text, var(--text-2));
 }
 
 .rule + .rule {
@@ -406,12 +608,17 @@ h3 {
     }
 
     .rule {
-        grid-template-columns: auto minmax(0, 1fr) auto;
+        grid-template-columns: minmax(0, 1fr) auto;
         row-gap: 6px;
     }
 
     .rule .select {
-        grid-column: 2 / 4;
+        grid-column: 1 / 3;
+    }
+
+    .column-cell {
+        flex-direction: column;
+        gap: 0;
     }
 }
 </style>

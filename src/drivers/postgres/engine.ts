@@ -1,10 +1,10 @@
 import type { ConnectionConfig } from '../../config.js'
-import { newSalt, type ColumnRule } from '../anonymize.js'
+import { newSalt } from '../anonymize.js'
 import type { Engine } from '../engine.js'
 import { planAlter, planCreateTable, runAlter } from './alter.js'
 import { postgresMaintenance, runMaintenance } from './maintenance.js'
 import { listObjects, postgresObjectKinds, runObjectPlan } from './objects.js'
-import { applyRules } from './anonymize.js'
+import { applyRules, sampleColumns } from './anonymize.js'
 import { countRows, readRows, referencingRows } from './browse.js'
 import { createPgClient, type PgClient } from './client.js'
 import { diffRows, diffSchemas } from './diff.js'
@@ -100,8 +100,9 @@ export const createPostgresEngine = (config: ConnectionConfig): PostgresEngine =
         advise: (request, timeout, threshold) => advise(client, request, timeout, threshold),
         tryIndex: (database, indexSql) => tryIndex(client, database, indexSql),
         dropIndex: (database, table, indexName) => dropIndex(client, database, table, indexName),
-        anonymize: async (database, rules) => applyRules(client, database, rules as ColumnRule[],
+        anonymize: async (database, rules) => applyRules(client, database, rules,
             await listColumns(client, database), newSalt(), () => undefined),
+        sampleColumns: (database, tables) => sampleColumns(client, database, tables),
         catalog: () => catalog(client),
         serverOverview: async () => serverOverview(client, await states.list()),
         serverVariables: () => serverVariables(client),

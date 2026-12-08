@@ -202,10 +202,12 @@ describe('anonymized copy', () => {
             table: string
             column: string
             rule: string
+            source: string
         }) => ({
             table: item.table,
             column: item.column,
             rule: item.rule,
+            source: item.source,
         }))
 
         expect(rules).toEqual(expect.arrayContaining([
@@ -213,16 +215,19 @@ describe('anonymized copy', () => {
                 table: 'customers',
                 column: 'email',
                 rule: 'email',
+                source: 'name',
             },
             {
                 table: 'customers',
                 column: 'phone',
                 rule: 'phone',
+                source: 'name',
             },
             {
                 table: 'customers',
                 column: 'name',
                 rule: 'fullName',
+                source: 'name',
             },
         ]))
         expect(rules.some((rule: {
@@ -232,7 +237,18 @@ describe('anonymized copy', () => {
         const operation = await finish(await post(`/api/c/it/db/${source}/anonymize`, {
             target: anonymized,
             rules,
+            saveState: true,
         }))
+        const report = operation.detail.report as {
+            columns: Array<{
+                table: string
+                column: string
+                values: number
+            }>
+        }
+        const states = (await get(`/api/c/it/db/${anonymized}/snapshots`)).json().snapshots as Array<{
+            name: string
+        }>
         const [same] = await query<{
             total: string
         }>(`SELECT COUNT(*) AS total FROM ${anonymized}.customers a JOIN ${source}.customers s ON s.id = a.id
@@ -260,6 +276,25 @@ describe('anonymized copy', () => {
         expect(counts.unique).toBe(counts.original)
         expect(Number(triggers.total)).toBe(1)
         expect(Number(audit.total)).toBe(0)
+        expect(report.columns.find((item) => item.column === 'email')?.values).toBe(Number(counts.original))
+        expect(JSON.stringify(report)).not.toContain('@example.test')
+        expect(operation.detail.stateSaved).toBe(true)
+        expect(states.map((item) => item.name)).toContain(`Anonymized copy of ${source}`)
+    })
+
+    it('refuses a rule without its source', async () => {
+        const response = await post(`/api/c/it/db/${source}/anonymize`, {
+            target: `${anonymized}_x`,
+            rules: [
+                {
+                    table: 'customers',
+                    column: 'email',
+                    rule: 'email',
+                },
+            ],
+        })
+
+        expect(response.statusCode).toBe(400)
     })
 })
 

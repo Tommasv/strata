@@ -597,7 +597,7 @@ describe('PostgreSQL import', () => {
         }>('SELECT email, full_name, note FROM people', [], database)
 
         expect(response.statusCode, response.body).toBe(200)
-        expect(response.json().anonymized.map((item: {
+        expect(response.json().anonymized.columns.map((item: {
             column: string
         }) => item.column)).toEqual(expect.arrayContaining(['email', 'full_name']))
         expect(row.email).not.toBe('jan.novak@example.com')

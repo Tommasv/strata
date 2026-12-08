@@ -198,13 +198,66 @@ export const peekCompression = async (input: Readable): Promise<{
     }
 }
 
+const mysqlOnlyComment = /\/\*!80\d{3}\s[^*]*\*\//g
+
+const replicationStatement = /^SET @@(?:GLOBAL\.GTID_PURGED|SESSION\.SQL_LOG_BIN)\s*=[^;]*;/gm
+
+const definer = /\/\*!50017 DEFINER=`[^`]*`@`[^`]*`\s*\*\/|DEFINER=`[^`]*`@`[^`]*`\s*/g
+
+const mysqlCollation = /utf8mb4_(?:[a-z]{2,3}_)?0900_[a-z_]+/g
+
+const databaseStatement = /^(?:CREATE DATABASE\b[^;]*|USE\s+[^;]*);[ \t\r]*$/gim
+
+export const mysqlCompatibility = (rewriteCollations: boolean, isolated = false): Transform => {
+    let pending = ''
+    const fix = (text: string): string => {
+        const plain = (isolated ? text.replace(databaseStatement, '') : text).replace(replicationStatement, '')
+            .replace(mysqlOnlyComment, '').replace(definer, '')
+
+        return rewriteCollations
+            ? plain.replace(mysqlCollation, (name) => name.endsWith('_bin') ? 'utf8mb4_bin' : 'utf8mb4_unicode_520_ci')
+            : plain
+    }
+
+    return new Transform({
+        transform(chunk: Buffer, _encoding, done) {
+            const text = pending + chunk.toString('latin1')
+            const cut = text.lastIndexOf('\n') + 1
+
+            if (cut === 0 && text.length < 1048576) {
+                pending = text
+                done()
+
+                return
+            }
+
+            const ready = cut === 0 ? text : text.slice(0, cut)
+            pending = cut === 0 ? '' : text.slice(cut)
+            done(null, Buffer.from(fix(ready), 'latin1'))
+        },
+        flush(done) {
+            done(null, Buffer.from(fix(pending), 'latin1'))
+        },
+    })
+}
+
+const knowsMysqlCollations = async (client: Client): Promise<boolean> => withConnection(client, async (connection) => {
+    const [rows] = await connection.query(
+        'SELECT 1 FROM information_schema.COLLATIONS WHERE COLLATION_NAME = \'utf8mb4_0900_ai_ci\'',
+    )
+
+    return (rows as unknown[]).length > 0
+})
+
 export const importSql = async (
     client: Client,
     database: string,
     input: Readable,
     onProgress: (progress: ImportProgress) => void = () => undefined,
+    isolated = false,
 ): Promise<ImportResult> => {
     const started = performance.now()
+    const compatibility = mysqlCompatibility(! await knowsMysqlCollations(client), isolated)
     const { compression, rest } = await peekCompression(input)
     let bytes = 0
     let table: string | null = null
@@ -244,10 +297,10 @@ export const importSql = async (
     })
     const exited = new Promise<number>((resolve) => child.on('close', (code) => resolve(code ?? 1)))
     const feed = compression === 'gzip'
-        ? pipeline(rest, counter, createGunzip(), tracker, child.stdin)
+        ? pipeline(rest, counter, createGunzip(), tracker, compatibility, child.stdin)
         : compression === 'zstd'
-            ? pipeline(rest, counter, createZstdDecompress(), tracker, child.stdin)
-            : pipeline(rest, counter, tracker, child.stdin)
+            ? pipeline(rest, counter, createZstdDecompress(), tracker, compatibility, child.stdin)
+            : pipeline(rest, counter, tracker, compatibility, child.stdin)
     await feed.catch(() => undefined)
     const code = await exited
 

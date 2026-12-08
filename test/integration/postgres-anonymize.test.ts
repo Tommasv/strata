@@ -21,7 +21,10 @@ const anonymize = async (target: string, rules: Rule[]) => {
         headers,
         payload: {
             target,
-            rules,
+            rules: rules.map((rule) => ({
+                ...rule,
+                source: 'manual',
+            })),
         },
     })
 
@@ -92,13 +95,13 @@ describe('PostgreSQL anonymized copies', () => {
             anonymous: number
             sameEmail: number
             nullPhones: number
-            testers: number
+            czech: number
         }>(`
             SELECT count(*)::int AS total,
                 count(*) FILTER (WHERE email LIKE '%@example.test')::int AS anonymous,
                 count(DISTINCT email) FILTER (WHERE id IN (1, 2))::int AS "sameEmail",
                 count(*) FILTER (WHERE phone IS NULL)::int AS "nullPhones",
-                count(*) FILTER (WHERE name ~ '^[A-ZÁ-Ž][a-zá-ž]+ Tester-[0-9a-f]{5}$')::int AS testers
+                count(*) FILTER (WHERE name ~ '^[A-ZÁ-Ž][a-zá-ž]+ [A-ZČŘŠŽ][a-záčďéěíňóřšťúůýž]+$')::int AS czech
             FROM customers
         `, [], copy)
         const [source] = await pgQuery<{
@@ -123,11 +126,11 @@ describe('PostgreSQL anonymized copies', () => {
             anonymous: 5000,
             sameEmail: 1,
             nullPhones: source.nullPhones,
-            testers: 5000,
+            czech: 5000,
         })
         expect(source.email).toBe('same@example.com')
-        expect(copied.email).toMatch(/^[0-9a-f]{12}@example\.test$/)
-        expect(phones.every((row) => /^\+420 \d{9}$/.test(row.phone))).toBe(true)
+        expect(copied.email).toMatch(/^[a-z]+\.[a-z]+\.[0-9a-f]{16}@example\.test$/)
+        expect(phones.every((row) => /^\+420 \d{3} \d{3} \d{3}$/.test(row.phone))).toBe(true)
         expect(await pgQuery('SELECT count(*)::int AS kept FROM audit.events WHERE message <> \'\'', [], copy))
             .toEqual([
                 {

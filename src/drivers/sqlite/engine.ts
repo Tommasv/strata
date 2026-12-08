@@ -181,6 +181,7 @@ export const createSqliteEngine = (config: ConnectionConfig, dataDir: string): S
         tryIndex: async (database, indexSql) => tryIndex(client, database, indexSql),
         dropIndex: async (database, table, indexName) => dropIndex(client, database, table, indexName),
         anonymize: unavailable('Anonymizing'),
+        sampleColumns: unavailable('Anonymizing'),
         catalog: async () => catalog(client),
         serverOverview: async () => serverOverview(client, await states.list()),
         serverVariables: async () => serverVariables(),

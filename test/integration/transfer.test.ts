@@ -144,18 +144,28 @@ describe('export and import', () => {
         }>(`SELECT email, full_name, phone, note FROM ${anonymized}.people ORDER BY id`)
 
         expect(response.statusCode, response.body).toBe(200)
-        expect(response.json().anonymized).toEqual(expect.arrayContaining([
-            {
+        expect(response.json().anonymized.columns).toEqual(expect.arrayContaining([
+            expect.objectContaining({
                 table: 'people',
                 column: 'email',
                 rule: 'email',
-            },
-            {
+                values: 2,
+            }),
+            expect.objectContaining({
                 table: 'people',
                 column: 'full_name',
                 rule: 'fullName',
-            },
+                values: 2,
+            }),
         ]))
+        expect(response.json().anonymized.suspects).toEqual([
+            expect.objectContaining({
+                table: 'people',
+                column: 'note',
+                reason: 'name',
+            }),
+        ])
+        expect(rows.map((row) => row.email).every((email) => email.endsWith('@example.test'))).toBe(true)
         expect(rows.map((row) => row.email)).not.toContain('jan.novak@example.com')
         expect(rows.map((row) => row.full_name)).not.toContain('Jan Novak')
         expect(rows[0].phone).not.toBe('+420 777 111 222')

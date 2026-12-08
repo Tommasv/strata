@@ -253,6 +253,8 @@ export const createStates = (client: SqliteClient): StateDriver => ({
             targetDatabase: target,
         })
         task.progress('copying', null, 1, 1)
+
+        return null
     },
     undoDuplicate: async (target) => {
         if (databaseExists(client, target)) {

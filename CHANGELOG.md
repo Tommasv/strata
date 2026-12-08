@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Safe copies of production data for MariaDB, also from MySQL 8 dumps: an anonymized import goes through a hidden
+  working database, so personal data is replaced before the tables reach the target, and the result can be saved as a
+  state. Columns are recognised by name, type and a sample of their values; new rules for tokens, Czech bank accounts,
+  company IDs (IČO) and VAT IDs (DIČ); replacements are plausible Czech values, the same original gets the same
+  replacement everywhere and unique columns stay unique. The suggestion can be edited and kept as
+  `strata-anonymize.yaml` in the project. The report gives counts per column and table and lists suspicious columns
+  that stayed, never a value.
+- SQL imports accept MySQL 8 dumps: unknown `utf8mb4_0900_*` collations are mapped, and GTID and binary log
+  statements, MySQL 8 only comments and `DEFINER` clauses are left out.
+
 ## 0.4.0 – 2026-12-08
 
 - Migration check for MariaDB and MySQL: for every statement of a migration (pasted, opened as files or a folder)

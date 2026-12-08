@@ -1,3 +1,4 @@
+import type { AnonymizeReport } from './anonymize'
 import { askConfirmation } from './confirm'
 
 export type EngineKind = 'mariadb' | 'postgres' | 'sqlite'
@@ -462,6 +463,7 @@ export type Operation = {
     step: string
     error: string | null
     createdAt: string
+    detail?: Record<string, unknown>
     progress: {
         step: string
         table: string | null
@@ -628,22 +630,20 @@ export type ImportProgress = {
     anonymizing?: boolean
 }
 
-export type AnonymizedColumn = {
-    table: string
-    column: string
-    rule: string
-}
-
 export type ImportResult = {
     bytes: number
     tables: number
     durationMs: number
-    anonymized?: AnonymizedColumn[]
+    anonymized?: AnonymizeReport
+    stateSaved?: boolean
+    stateError?: string | null
 }
 
 export type UploadOptions = {
     saveState: boolean
     anonymize?: boolean
+    rulesFile?: File | null
+    anonymizedState?: boolean
     onUpload: (loaded: number) => void
     onProgress: (progress: ImportProgress) => void
 }
@@ -716,6 +716,13 @@ export const uploadSql = async (
     file: File,
     options: UploadOptions,
 ): Promise<ImportResult> => {
+    const rulesId = options.anonymize === true && options.rulesFile
+        ? (await post<{
+            id: string
+        }>('/api/anonymize-rules', {
+            text: await options.rulesFile.text(),
+        })).id
+        : ''
     const uploadId = await uploadFile(file, options.onUpload)
     const { importId } = await request<{
         importId: string
@@ -727,6 +734,8 @@ export const uploadSql = async (
             'x-strata-upload': uploadId,
             'x-strata-save-state': options.saveState ? '1' : '0',
             'x-strata-anonymize': options.anonymize ? '1' : '0',
+            'x-strata-anonymize-rules': rulesId,
+            'x-strata-anonymized-state': options.anonymize === true && options.anonymizedState === true ? '1' : '0',
         },
     })
     let failures = 0

@@ -2,7 +2,8 @@
 import { ChevronDown, CircleAlert, CircleCheck, Database, FileUp, X } from 'lucide-vue-next'
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { get, post, uploadSql, type AnonymizedColumn } from '../api'
+import { get, post, uploadSql, type ImportResult } from '../api'
+import AnonymizeReport from './AnonymizeReport.vue'
 import { bytes } from '../format'
 import { featuresOf, loadDatabases } from '../state'
 
@@ -29,7 +30,9 @@ const dragging = ref(false)
 const step = ref<'form' | 'creating' | 'importing' | 'done'>('form')
 const closable = computed(() => step.value === 'form' || step.value === 'done')
 const anonymize = ref(false)
-const anonymized = ref<AnonymizedColumn[]>([])
+const anonymizedState = ref(true)
+const rulesFile = ref<File | null>(null)
+const anonymized = ref<ImportResult | null>(null)
 const anonymizing = ref(false)
 const uploaded = ref(0)
 const imported = ref<number | null>(null)
@@ -80,6 +83,8 @@ const submit = async () => {
             const result = await uploadSql(props.connection, target, file.value, {
                 saveState: false,
                 anonymize: featuresOf(props.connection).anonymize && anonymize.value,
+                rulesFile: rulesFile.value,
+                anonymizedState: anonymizedState.value,
                 onUpload: (loaded) => {
                     uploaded.value = loaded
                 },
@@ -89,7 +94,7 @@ const submit = async () => {
                     anonymizing.value = progress.anonymizing === true
                 },
             })
-            anonymized.value = result.anonymized ?? []
+            anonymized.value = result.anonymized === undefined ? null : result
         } catch (failure) {
             error.value = `The database was created, but the import failed: ${(failure as Error).message}`
             step.value = 'form'
@@ -207,28 +212,42 @@ onMounted(async () => {
             <label v-if="file && featuresOf(props.connection).anonymize" class="switch">
                 <input v-model="anonymize" type="checkbox" :disabled="step !== 'form'">
                 <span class="track" />
-                Anonymize personal data after the import
+                Replace personal data before it is stored
             </label>
 
-            <div v-if="step === 'done'" class="callout success">
+            <template v-if="file && anonymize && featuresOf(props.connection).anonymize && step === 'form'">
+                <label class="rules-file">
+                    <input
+                        type="file"
+                        accept=".yaml,.yml"
+                        @change="rulesFile = ($event.target as HTMLInputElement).files?.[0] ?? null"
+                    >
+                    <FileUp class="icon-sm" />
+                    <span v-if="rulesFile">Rules: <strong>{{ rulesFile.name }}</strong></span>
+                    <span v-else>Rules file <span class="faint">(optional, strata-anonymize.yaml)</span></span>
+                </label>
+                <label class="switch">
+                    <input v-model="anonymizedState" type="checkbox">
+                    <span class="track" />
+                    Save the result as a state
+                </label>
+                <p class="faint small">
+                    The dump goes into a hidden working database; e-mails, names, phones, addresses, company and VAT
+                    IDs, bank accounts, passwords and tokens get made-up values there before the tables move here.
+                </p>
+            </template>
+
+            <div v-if="step === 'done' && ! anonymized?.anonymized" class="callout success">
                 <CircleCheck class="icon" />
-                <div class="result">
-                    <span v-if="anonymized.length === 0">
-                        Imported. No personal data was recognised; check the tables before you share the database.
-                    </span>
-                    <template v-else>
-                        <span>
-                            Imported and anonymized {{ anonymized.length }} columns. Columns Strata did not recognise
-                            stay as they were.
-                        </span>
-                        <span class="columns">
-                            <code v-for="item in anonymized" :key="`${item.table}.${item.column}`" class="chip">
-                                {{ item.table }}.{{ item.column }} · {{ item.rule }}
-                            </code>
-                        </span>
-                    </template>
-                </div>
+                <span>Imported.</span>
             </div>
+            <AnonymizeReport
+                v-if="step === 'done' && anonymized?.anonymized"
+                :report="anonymized.anonymized"
+                :database="name"
+                :state-saved="anonymized.stateSaved ?? null"
+                :state-error="anonymized.stateError ?? null"
+            />
 
             <div v-if="step === 'importing'" class="progress-block">
                 <div class="progress"><span :style="{ width: `${percent}%` }" /></div>
@@ -259,23 +278,19 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.result {
+.rules-file {
     display: flex;
-    flex-direction: column;
-    gap: 6px;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+    border: 1px dashed var(--border);
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    font-size: 13px;
 }
 
-.columns {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px;
-}
-
-.chip {
-    padding: 1px 6px;
-    border-radius: 6px;
-    background: var(--surface);
-    font-size: 12px;
+.rules-file input {
+    display: none;
 }
 
 .overlay {
@@ -293,7 +308,9 @@ onMounted(async () => {
     display: flex;
     flex-direction: column;
     gap: 14px;
-    width: min(560px, 100%);
+    width: min(600px, 100%);
+    max-height: calc(100dvh - 48px);
+    overflow-y: auto;
     padding: 20px;
     border: 1px solid var(--border);
     border-radius: 14px;

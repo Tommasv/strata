@@ -2,7 +2,7 @@ import { isSnapshotDatabase, isSystemDatabase, snapshotPrefix } from '../../acce
 import { CancelledError, SnapshotError, storageDatabaseFor } from '../mariadb/snapshots.js'
 import type { StateDriver, StateSummary, StateTask, TableComparison } from '../engine.js'
 import { ConflictError, DatabaseExistsError, InvalidRequestError, NotFoundError } from '../errors.js'
-import { newSalt, type ColumnRule } from '../anonymize.js'
+import { newSalt } from '../anonymize.js'
 import { applyRules } from './anonymize.js'
 import { assertNoSessions, isBusyDatabaseError, otherSessions } from './activity.js'
 import { select, serverVersion, type PgClient } from './client.js'
@@ -373,15 +373,16 @@ export const createStates = (client: PgClient): StateDriver => ({
             targetDatabase: target,
         })
 
-        if (rules !== null && rules.length > 0) {
-            await applyRules(client, target, rules as ColumnRule[], await listColumns(client, source), newSalt(),
+        const result = rules === null
+            ? null
+            : await applyRules(client, target, rules, await listColumns(client, source), newSalt(),
                 (table, done, total) => task.progress('anonymizing', table, done, total))
-        }
-
         task.journal('done', {
             targetDatabase: target,
         })
         task.progress('copying', null, 1, 1)
+
+        return result
     },
     undoDuplicate: async (target) => {
         await dropStorage(client, target)

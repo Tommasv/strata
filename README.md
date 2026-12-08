@@ -231,15 +231,48 @@ container is not called `strata`. Delete the states of deleted branches on the s
 
 ### Anonymized copies
 
-Columns are recognised by name (e-mail, phone, names in person-like tables, street, city, postcode, IP, birth date,
-password, bank account) and can be adjusted before the copy is made. Values are replaced by SQL inside the server with a
-random salt per copy: the same input gets the same fake output everywhere in the copy, NULL and empty values stay empty,
-password hashes become the hash of `password`. Triggers are recreated only after the replacement, so audit triggers do
-not fire.
+A safe copy of a production database for development: personal data is replaced with plausible made-up values before
+the data is stored where you work.
 
-An SQL import (also when creating a database from a dump) can anonymize right after the statements ran: the columns
-recognised in the whole database get the same replacements, and the result lists every anonymized column. Columns that
-are not recognised stay as they are, so check the result before sharing the database.
+- Sources: an SQL dump of MariaDB or MySQL (also a MySQL 8 `mysqldump`, see below), imported into a new or existing
+  database, or another database on the same MariaDB server ("Anonymized copy…" in the database menu).
+- A dump is imported into a hidden working database (`__strata_anon_…`) first. Triggers are dropped there, the values
+  are replaced, and only then the tables move to the target database and the triggers, views and routines are created
+  again. When anything fails, the working database is dropped; working databases older than a day are removed on the
+  next import. The original values do exist in the working database for the time of the import (and in the binary log
+  of the server, if it keeps one).
+- Columns are recognised by name and type, and by a sample of up to 200 values per text column read only in memory:
+  e-mails, phones, first, last and full names, street, city, postcode, IP, birth date, password hashes, tokens and
+  secrets, IBAN, Czech bank account numbers, company IDs (IČO with a valid check digit) and VAT IDs (DIČ). Text columns
+  whose name suggests free text (`note`, `comment`, `payload`, …) or whose sample contains e-mails or phone numbers are
+  reported as suspicious.
+- Replacements are Czech names, streets and cities, `+420` phones, valid IČO and DIČ, bank accounts and IBANs;
+  e-mails always end with `@example.test`, tokens keep their length, password hashes become the hash of `password`,
+  NULL and empty values stay empty. The same original value gets the same replacement in every table and column with
+  that rule (e-mails ignoring case, phones ignoring the format and a `+420`/`00420` prefix). Columns with a unique or
+  primary key are replaced through a mapping table that guarantees different values.
+- The suggestion can be changed in the dialog and downloaded as `strata-anonymize.yaml` to keep in the project
+  repository. The file decides first; columns it does not name are recognised as usual:
+
+  ```yaml
+  tables:
+    customers:
+      email: email
+      note: clear
+      city: keep   # checked, not personal
+  ```
+
+  Rules: `email`, `phone`, `firstName`, `lastName`, `fullName`, `street`, `city`, `zip`, `ip`, `birthDate`,
+  `password`, `token`, `iban`, `bankAccount`, `companyId`, `vatId`, `clear` and `keep`.
+- The result can be saved as a state right away. The report lists every replaced column with the number of values and
+  the rows per table, the suspicious columns that stayed as they are and the columns of the rules file that do not
+  exist. It contains counts only, never a value, and so does the operation log.
+
+MySQL 8 dumps: `utf8mb4_0900_*` collations become `utf8mb4_unicode_520_ci` (`utf8mb4_bin` for binary ones) when the
+server does not know them, and `SET @@GLOBAL.GTID_PURGED`, `SET @@SESSION.SQL_LOG_BIN`, MySQL 8 only `/*!80xxx */`
+comments and `DEFINER` clauses are left out (this applies to every SQL import). An anonymized import also leaves out
+`CREATE DATABASE` and `USE`, so the dump cannot write outside the working database. A live connection to a MySQL server
+is not supported.
 
 Files for an SQL or CSV import and slow query logs go to the server in 16 MB chunks, so their size is limited only by
 the free disk space of the server (it is checked before the upload starts). A chunk that fails is sent again and the

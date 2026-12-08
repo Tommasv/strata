@@ -25,12 +25,28 @@ import type { Engine } from '../drivers/engine.js'
 import { InvalidRequestError, NotFoundError } from '../drivers/errors.js'
 import { createEngine } from '../drivers/index.js'
 import { isSqlFunction, SqlCall } from '../drivers/sqlCall.js'
-import { anonymizeRules, detectColumns, type ColumnRule } from '../drivers/anonymize.js'
+import {
+    anonymizeRules,
+    detectColumns,
+    findSuspects,
+    ruleSources,
+    sampledColumns,
+    type AnonymizeRule,
+    type ColumnName,
+    type ColumnRule,
+    type ColumnSamples,
+    type RuleResolver,
+    type RuleSource,
+    type SourcedRule,
+} from '../drivers/anonymize.js'
+import { importThenAnonymize } from '../drivers/anonymizedImport.js'
+import { createRulesFileStore, parseRulesFile, resolveRules, rulesFileName } from '../anonymizeRules.js'
 import type { Client } from '../drivers/mariadb/client.js'
 import type { MariadbEngine } from '../drivers/mariadb/engine.js'
 import { errorMessage } from '../drivers/postgres/query.js'
 import type {
     AlterRequest,
+    Column,
     Compression,
     CreateTableRequest,
     MaintenanceAction,
@@ -223,6 +239,7 @@ export const createApp = (options: AppOptions): {
         error?: string
     }>()
     const uploads = createUploadStore(join(config.dataDir, 'uploads'))
+    const rulesFiles = createRulesFileStore()
     const uploader = (): string | null => currentViewer()?.name ?? null
     const uploadedBody = (request: FastifyRequest): Readable => {
         const id = request.headers['x-strata-upload']
@@ -1234,6 +1251,11 @@ export const createApp = (options: AppOptions): {
                 throw new InvalidRequestError(`Anonymizing is not available for ${client.label}`)
             }
 
+            const rulesId = request.headers['x-strata-anonymize-rules']
+            const rulesFile = anonymize && typeof rulesId === 'string' && rulesId !== ''
+                ? rulesFiles.get(rulesId)
+                : null
+
             const name = typeof uploadId === 'string'
                 ? uploads.nameOf(uploadId, uploader())
                 : typeof file === 'string' ? decodeHeader(file) : ''
@@ -1244,40 +1266,35 @@ export const createApp = (options: AppOptions): {
                         `Before import${name === '' ? '' : ` of ${name.slice(0, 80)}`}`)
                 }
 
-                const result = await client.importSql(request.params.database, body, (progress) => {
+                const onProgress = (progress: ImportProgress) => {
                     if (typeof importId === 'string') {
                         imports.set(importId, {
                             ...progress,
                             state: 'running',
                         })
                     }
-                })
+                }
 
                 if (! anonymize) {
-                    return result
+                    return client.importSql(request.params.database, body, onProgress)
                 }
 
-                if (typeof importId === 'string') {
-                    imports.set(importId, {
-                        bytes: result.bytes,
-                        table: null,
-                        tables: result.tables,
-                        anonymizing: true,
-                        state: 'running',
-                    })
+                const resolve: RuleResolver = (columns, samples) => resolveRules(columns, samples, rulesFile)
+                const imported = client.importAnonymized === undefined
+                    ? await importThenAnonymize(client, request.params.database, body, onProgress, resolve)
+                    : await client.importAnonymized(request.params.database, body, onProgress, resolve)
+
+                if (request.headers['x-strata-anonymized-state'] !== '1') {
+                    return imported
                 }
 
-                const rules = detectColumns(await client.listColumns(request.params.database))
-                    .map(({ table, column, rule }) => ({
-                        table,
-                        column,
-                        rule,
-                    }))
-                await client.anonymize(request.params.database, rules)
+                const saved = await snapshots.wait(snapshots.save(client, request.params.database,
+                    `Anonymized import${name === '' ? '' : ` of ${name.slice(0, 80)}`}`, ''))
 
                 return {
-                    ...result,
-                    anonymized: rules,
+                    ...imported,
+                    stateSaved: saved.state === 'done',
+                    stateError: saved.error,
                 }
             }
 
@@ -1593,15 +1610,50 @@ export const createApp = (options: AppOptions): {
         }
     })
 
+    const samplesOf = async (engine: Engine, database: string): Promise<{
+        columns: Map<string, Column[]>
+        samples: ColumnSamples
+    }> => {
+        const columns = await engine.listColumns(database)
+
+        return {
+            columns,
+            samples: await engine.sampleColumns(database, sampledColumns(columns)),
+        }
+    }
+
+    const validRules = (value: unknown): SourcedRule[] => {
+        if (
+            ! Array.isArray(value)
+            || value.some((rule: Partial<SourcedRule> | null) => rule === null
+                || typeof rule.table !== 'string'
+                || typeof rule.column !== 'string'
+                || ! anonymizeRules.includes(rule.rule as AnonymizeRule)
+                || ! ruleSources.includes(rule.source as RuleSource))
+        ) {
+            throw new InvalidRequestError('Unknown anonymization rule')
+        }
+
+        return (value as SourcedRule[]).map(({ table, column, rule, source }) => ({
+            table,
+            column,
+            rule,
+            source,
+        }))
+    }
+
     app.get<{
         Params: DatabaseParams
     }>('/api/c/:connection/db/:database/anonymize', async (request) => {
         const engine = await databaseFor(request.params)
-        const columns = await engine.listColumns(request.params.database)
+        const { columns, samples } = await samplesOf(engine, request.params.database)
+        const detected = detectColumns(columns, samples)
 
         return {
             rules: anonymizeRules,
-            detected: detectColumns(columns),
+            detected,
+            suspects: findSuspects(columns, samples, detected),
+            fileName: rulesFileName,
             columns: [...columns.entries()].flatMap(([table, items]) => items
                 .filter((column) => ! column.generated)
                 .map((column) => ({
@@ -1615,21 +1667,66 @@ export const createApp = (options: AppOptions): {
     app.post<{
         Params: DatabaseParams
         Body: {
-            target?: string
-            rules?: ColumnRule[]
+            text?: unknown
         }
-    }>('/api/c/:connection/db/:database/anonymize', async (request) => {
-        const rules = request.body?.rules ?? []
-
-        if (! Array.isArray(rules) || rules.some((rule) => ! anonymizeRules.includes(rule.rule))) {
-            throw new InvalidRequestError('Unknown anonymization rule')
-        }
-
+    }>('/api/c/:connection/db/:database/anonymize/rules-file', async (request) => {
+        const file = parseRulesFile(String(request.body?.text ?? ''))
         const engine = await databaseFor(request.params)
+        const { columns, samples } = await samplesOf(engine, request.params.database)
+        const { rules, missing, kept } = resolveRules(columns, samples, file)
 
         return {
-            operationId: snapshots.duplicate(engine, request.params.database, validName(request.body?.target, engine),
-                rules),
+            rules,
+            missing,
+            kept,
+            suspects: findSuspects(columns, samples, [...rules, ...kept]),
+        }
+    })
+
+    app.post<{
+        Body: {
+            text?: unknown
+        }
+    }>('/api/anonymize-rules', async (request) => ({
+        id: rulesFiles.add(String(request.body?.text ?? '')),
+    }))
+
+    app.post<{
+        Params: DatabaseParams
+        Body: {
+            target?: string
+            rules?: unknown
+            missing?: ColumnRule[]
+            kept?: ColumnName[]
+            saveState?: boolean
+        }
+    }>('/api/c/:connection/db/:database/anonymize', async (request) => {
+        const rules = validRules(request.body?.rules ?? [])
+        const engine = await databaseFor(request.params)
+        const target = validName(request.body?.target, engine)
+        const { columns, samples } = await samplesOf(engine, request.params.database)
+        const missing = Array.isArray(request.body?.missing)
+            ? request.body.missing.filter((rule) => typeof rule?.table === 'string' && typeof rule.column === 'string')
+                .map(({ table, column, rule }) => ({
+                    table,
+                    column,
+                    rule,
+                }))
+            : []
+        const kept = Array.isArray(request.body?.kept)
+            ? request.body.kept.filter((item) => typeof item?.table === 'string' && typeof item.column === 'string')
+                .map(({ table, column }) => ({
+                    table,
+                    column,
+                }))
+            : []
+
+        return {
+            operationId: snapshots.duplicate(engine, request.params.database, target, rules, {
+                suspects: findSuspects(columns, samples, [...rules, ...kept]),
+                missing,
+                kept,
+            }, request.body?.saveState === true ? `Anonymized copy of ${request.params.database}` : null),
         }
     })
 

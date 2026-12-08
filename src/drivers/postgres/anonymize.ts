@@ -1,45 +1,45 @@
-import { textTypes, type AnonymizeRule, type ColumnRule } from '../anonymize.js'
+import {
+    columnSource,
+    isUniqueColumn,
+    ruleExpression,
+    sampleKey,
+    sampleLimit,
+    sampleScan,
+    smallOutputRules,
+    textTypes,
+    withUniqueSuffix,
+    type AnonymizedColumnReport,
+    type AnonymizeResult,
+    type AnonymizeRule,
+    type ColumnSamples,
+    type SourcedRule,
+    type SqlDialect,
+} from '../anonymize.js'
 import type { Column } from '../types.js'
-import { inTransaction, withConnection, type PgClient } from './client.js'
+import { inTransaction, select, withConnection, type PgClient } from './client.js'
 import { resolveTable } from './introspect.js'
 import { qualify, quote } from './sql.js'
 
-const knownPasswordHash = '$2y$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi'
+const literal = (value: string): string => `'${value.replaceAll('\'', '\'\'')}'`
 
-const firstNames = 'ARRAY[\'Jan\', \'Petr\', \'Eva\', \'Jana\', \'Tomáš\', \'Lucie\', \'Martin\', \'Anna\']'
-
-export const anonymizeExpression = (rule: AnonymizeRule, column: string, salt: string): string => {
-    const hash = `md5('${salt}' || ${quote(column)}::text)`
-    const number = (length: number) => `('x' || lpad(left(${hash}, ${length}), 8, '0'))::bit(32)::int`
-
-    switch (rule) {
-        case 'email':
-            return `left(${hash}, 12) || '@example.test'`
-        case 'phone':
-            return `'+420 ' || lpad((${number(7)} % 1000000000)::text, 9, '0')`
-        case 'firstName':
-            return `(${firstNames})[1 + ${number(4)} % 8]`
-        case 'lastName':
-            return `'Tester-' || left(${hash}, 5)`
-        case 'fullName':
-            return `(${firstNames})[1 + ${number(4)} % 8] || ' Tester-' || left(${hash}, 5)`
-        case 'street':
-            return `'Testovací ' || (1 + ${number(3)} % 200)`
-        case 'city':
-            return '\'Testov\''
-        case 'zip':
-            return '\'00000\''
-        case 'ip':
-            return '\'127.0.0.1\''
-        case 'birthDate':
-            return `DATE '1970-01-01' + ${number(4)} % 18000`
-        case 'password':
-            return `'${knownPasswordHash}'`
-        case 'iban':
-            return `'CZ00' || lpad(${number(7)}::text, 20, '0')`
-        case 'clear':
-            return '\'\''
-    }
+export const postgresDialect: SqlDialect = {
+    hash: (expression, salt) => `md5(${literal(salt)} || (${expression})::text)`,
+    hexNumber: (hash, start, length) =>
+        `('x' || lpad(substr(${hash}, ${start + 1}, ${length}), 16, '0'))::bit(64)::bigint`,
+    pick: (index, values) => `(ARRAY[${values.map(literal).join(', ')}])[1 + ${index}]`,
+    concat: (parts) => parts.map((part) => `(${part})::text`).join(' || '),
+    left: (expression, length) => `left((${expression})::text, ${length})`,
+    pad: (expression, length) => `lpad((${expression})::text, ${length}, '0')`,
+    lower: (expression) => `lower(${expression})`,
+    phoneDigits: (expression) => `regexp_replace(regexp_replace((${expression})::text, '[^0-9]', '', 'g'),
+        '^(00)?420(?=[0-9]{9}$)', '')`,
+    hexOf: (expression, salt, length) => `left(encode(sha512(convert_to(${literal(salt)} || (${expression})::text,
+        'UTF8')), 'hex') || encode(sha512(convert_to(${literal(`${salt}2`)} || (${expression})::text, 'UTF8')),
+        'hex'), ${length})`,
+    charLength: (expression) => `char_length((${expression})::text)`,
+    date: (days) => `DATE '1970-01-01' + (${days})::int`,
+    text: literal,
+    int: (expression) => `(${expression})::int`,
 }
 
 const maxLength = (column: Column): number | null => {
@@ -48,61 +48,119 @@ const maxLength = (column: Column): number | null => {
     return match === null ? null : Number(match[1])
 }
 
-export const assignment = (column: Column, rule: AnonymizeRule, salt: string): string => {
+const filled = (column: Column): string => {
     const name = quote(column.name)
-    const text = textTypes.has(column.dataType)
-    const length = maxLength(column)
-    const expression = anonymizeExpression(rule, column.name, salt)
-    const limited = length === null ? `(${expression})` : `left(${expression}, ${length})`
-    const keep = text ? `${name} IS NULL OR ${name} = ''` : `${name} IS NULL`
 
-    return `${name} = CASE WHEN ${keep} THEN ${name} ELSE ${limited}::${column.columnType} END`
+    return textTypes.has(column.dataType) ? `${name} IS NOT NULL AND ${name} <> ''` : `${name} IS NOT NULL`
+}
+
+export const assignment = (column: Column, rule: AnonymizeRule, salt: string): {
+    sql: string
+    uniqueSuffix: boolean
+} => {
+    const name = quote(column.name)
+    const length = maxLength(column)
+    const base = ruleExpression(postgresDialect, rule, {
+        maxChars: length,
+    }, salt, columnSource(postgresDialect, rule, name))
+    const uniqueSuffix = isUniqueColumn(column) && smallOutputRules.has(rule)
+    const expression = uniqueSuffix ? withUniqueSuffix(postgresDialect, base, salt, name) : base
+    const limited = length === null ? `(${expression})` : `left(${expression}, ${length})`
+
+    return {
+        sql: `${name} = CASE WHEN ${filled(column)} THEN ${limited}::${column.columnType} ELSE ${name} END`,
+        uniqueSuffix,
+    }
 }
 
 export const applyRules = async (
     client: PgClient,
     database: string,
-    rules: ColumnRule[],
+    rules: SourcedRule[],
     columns: Map<string, Column[]>,
     salt: string,
     progress: (table: string, done: number, total: number) => void,
-): Promise<void> => {
-    const byTable = new Map<string, ColumnRule[]>()
+): Promise<AnonymizeResult> => {
+    const byTable = new Map<string, SourcedRule[]>()
 
     for (const rule of rules) {
         byTable.set(rule.table, [...byTable.get(rule.table) ?? [], rule])
     }
 
-    const statements: Array<{
-        table: string
-        sql: string
-    }> = []
-
-    for (const [table, tableRules] of byTable) {
-        const name = await resolveTable(client, database, table)
-        const assignments = tableRules.map((rule) => {
-            const column = (columns.get(table) ?? []).find((item) => item.name === rule.column)
-
-            if (column === undefined || column.generated) {
-                throw new Error(`Unknown column ${table}.${rule.column}`)
-            }
-
-            return assignment(column, rule.rule, salt)
-        })
-        statements.push({
-            table,
-            sql: `UPDATE ${qualify(name)} SET ${assignments.join(', ')}`,
-        })
+    const result: AnonymizeResult = {
+        columns: [],
+        tables: [],
     }
 
     try {
         await withConnection(client, database, (connection) => inTransaction(connection, 'BEGIN', async () => {
-            for (const [index, statement] of statements.entries()) {
-                progress(statement.table, index, statements.length)
-                await connection.query(statement.sql)
+            let done = 0
+
+            for (const [table, tableRules] of byTable) {
+                progress(table, done, byTable.size)
+                const name = qualify(await resolveTable(client, database, table))
+                const resolved = tableRules.map((rule) => {
+                    const column = (columns.get(table) ?? []).find((item) => item.name === rule.column)
+
+                    if (column === undefined || column.generated) {
+                        throw new Error(`Unknown column ${table}.${rule.column}`)
+                    }
+
+                    return {
+                        rule,
+                        column,
+                        assignment: assignment(column, rule.rule, salt),
+                    }
+                })
+                const counts = (await connection.query(`SELECT ${resolved.map((item, index) =>
+                    `count(*) FILTER (WHERE ${filled(item.column)}) AS c${index}`).join(', ')} FROM ${name}`))
+                    .rows[0] as Record<string, unknown>
+                const updated = await connection.query(`UPDATE ${name} SET ${resolved.map((item) =>
+                    item.assignment.sql).join(', ')}`)
+                result.tables.push({
+                    table,
+                    rows: updated.rowCount ?? 0,
+                })
+                resolved.forEach((item, index) => result.columns.push({
+                    table,
+                    column: item.column.name,
+                    rule: item.rule.rule,
+                    source: item.rule.source,
+                    values: Number(counts[`c${index}`] ?? 0),
+                    uniqueSuffix: item.assignment.uniqueSuffix,
+                } satisfies AnonymizedColumnReport))
+                done++
             }
         }))
     } finally {
         await client.release(database)
     }
+
+    return result
+}
+
+export const sampleColumns = async (
+    client: PgClient,
+    database: string,
+    tables: Map<string, string[]>,
+): Promise<ColumnSamples> => {
+    const samples: ColumnSamples = new Map()
+
+    try {
+        for (const [table, names] of tables) {
+            const name = qualify(await resolveTable(client, database, table))
+
+            for (const column of names) {
+                const rows = await select<{
+                    v: string
+                }>(client.pool(database), `SELECT v::text AS v FROM (SELECT ${quote(column)} AS v FROM ${name}
+                    LIMIT ${sampleScan}) s WHERE v IS NOT NULL AND v::text <> '' LIMIT ${sampleLimit}`)
+                samples.set(sampleKey(table, column), rows.map((row) => String(row.v).slice(0, 500)))
+            }
+        }
+    } finally {
+        await client.release(database)
+    }
+
+    return samples
 }

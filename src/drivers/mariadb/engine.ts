@@ -6,7 +6,9 @@ import { InvalidRequestError } from '../errors.js'
 import { buildAlter, buildCreateTable } from './alter.js'
 import { mariadbMaintenance, runMaintenance, storageEngines } from './maintenance.js'
 import { listObjects, mariadbObjectKinds, runObjectPlan } from './objects.js'
-import { applyRules, newSalt, type ColumnRule } from './anonymize.js'
+import { newSalt, type AnonymizeResult } from '../anonymize.js'
+import { applyRules, sampleColumns } from './anonymize.js'
+import { importAnonymized } from './anonymizedImport.js'
 import { countRows, readRows, referencingRows } from './browse.js'
 import { createClient, select, useDatabase, withConnection, type Client } from './client.js'
 import { duplicateDatabase, renameDatabase, retargetSnapshots } from './copy.js'
@@ -103,14 +105,19 @@ const createStates = (client: Client): StateDriver => ({
         }))
     },
     duplicate: (source, target, rules, task) => withSnapshotConnection(client, async (connection) => {
+        let result: AnonymizeResult | null = null
         await duplicateDatabase(connection, {
             source,
             target,
             transform: rules === null
                 ? undefined
-                : async (inner) => applyRules(inner, target, rules as ColumnRule[], await listColumns(client, source),
-                    newSalt(), (table, done, total) => task.progress('anonymizing', table, done, total)),
+                : async (inner) => {
+                    result = await applyRules(inner, target, rules, await listColumns(client, source), newSalt(),
+                        (table, done, total) => task.progress('anonymizing', table, done, total))
+                },
         }, task.journal, task.progress, task.isCancelled)
+
+        return result
     }),
     undoDuplicate: (target) => withSnapshotConnection(client, (connection) => discardSave(connection, target)),
     rename: async (source, target) => {
@@ -221,9 +228,14 @@ export const createMariadbEngine = (config: ConnectionConfig): MariadbEngine => 
         },
         anonymize: async (database, rules) => {
             const columns = await listColumns(client, database)
-            await withConnection(client, (connection) => applyRules(connection, database, rules as ColumnRule[],
-                columns, newSalt(), () => undefined))
+
+            return withConnection(client, (connection) => applyRules(connection, database, rules, columns, newSalt(),
+                () => undefined))
         },
+        sampleColumns: (database, tables) => withConnection(client, (connection) =>
+            sampleColumns(connection, database, tables)),
+        importAnonymized: (database, input, onProgress, resolve) => importAnonymized(client, database, input,
+            onProgress, resolve),
         catalog: () => catalog(client),
         serverOverview: () => serverOverview(client),
         serverVariables: () => serverVariables(client),
