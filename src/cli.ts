@@ -3,6 +3,10 @@ import { createInterface } from 'node:readline/promises'
 import { Writable } from 'node:stream'
 import { parseArgs } from 'node:util'
 import { hashPassword } from './auth.js'
+import { analyzeMigration, type MigrationReport, type Severity } from './migrationCheck/analyze.js'
+import { failed, failsOn, formatReport, readSources } from './migrationCheck/report.js'
+import { parseTarget } from './migrationCheck/target.js'
+import { statementsOf } from './migrationCheck/tokens.js'
 
 export type Api = (method: 'GET' | 'POST', path: string, body?: unknown) => Promise<unknown>
 
@@ -40,6 +44,14 @@ Commands:
   check <database> --baseline       Measure the queries of the database before a migration
   check <database>                  Measure them again and list the ones that got slower, use a worse plan
                                     or fail; exits with 1 when there is one
+  migration-check <database> <path>...
+                                    Say what every statement of the migrations (SQL files, folders of
+                                    them, - for standard input) does to the tables of the database:
+                                    instant, rebuild or a copy that blocks writes, with safer forms;
+                                    exits with 1 on an error or warning
+  migration-check --server <server> <path>...
+                                    The same without Strata running and without table sizes, for
+                                    a server such as mariadb:10.11 or mysql:8.4
   hash-password                     Read a password and print its hash for the users list
 
 Options:
@@ -53,6 +65,8 @@ Options:
                                     (- reads them from standard input; default: favourites and history)
   --threshold <ratio>               How many times slower counts as slower for check (default: 1.5)
   --min-ms <ms>                     Smallest slow-down in ms that counts for check (default: 5)
+  --fail-on <level>                 error or warning: what fails migration-check (default: warning)
+  --json                            Print the migration-check report as JSON
   -h, --help                        Show this help`
 
 const megabytes = (bytes: number): string => `${(bytes / 1024 / 1024).toFixed(1)} MB`
@@ -113,6 +127,15 @@ export const run = async (argv: string[], api: Api, print: (line: string) => voi
             'min-ms': {
                 type: 'string',
             },
+            server: {
+                type: 'string',
+            },
+            'fail-on': {
+                type: 'string',
+            },
+            json: {
+                type: 'boolean',
+            },
             help: {
                 type: 'boolean',
                 short: 'h',
@@ -133,6 +156,25 @@ export const run = async (argv: string[], api: Api, print: (line: string) => voi
         }
 
         print(hookScript(positionals.slice(1), values.container ?? 'strata', values.connection ?? null))
+
+        return
+    }
+
+    if (command === 'migration-check' && values.server !== undefined) {
+        const failOn = failsOn(values['fail-on'])
+        const sources = await readSources(positionals.slice(1), () => readQueries('-'))
+
+        if (sources.length === 0) {
+            throw new CliError('Name the migration files or folders to check, or - for standard input')
+        }
+
+        report(await analyzeMigration(sources.flatMap((source) => statementsOf(source.sql, source.file)), {
+            target: parseTarget(values.server),
+            source: 'given',
+            database: null,
+            lookup: async () => null,
+            indexUse: async () => null,
+        }), values.json === true, failOn, print)
 
         return
     }
@@ -288,6 +330,21 @@ export const run = async (argv: string[], api: Api, print: (line: string) => voi
         return
     }
 
+    if (command === 'migration-check') {
+        const failOn = failsOn(values['fail-on'])
+        const sources = await readSources(positionals.slice(2), () => readQueries('-'))
+
+        if (sources.length === 0) {
+            throw new CliError('Name the migration files or folders to check, or - for standard input')
+        }
+
+        report(await api('POST', `${base}/migration-check`, {
+            sources,
+        }) as MigrationReport, values.json === true, failOn, print)
+
+        return
+    }
+
     if (command === 'check') {
         await check(api, base, database, values, print)
 
@@ -428,6 +485,26 @@ const check = async (
 
         throw new CliError(`${report.regressions} ${report.regressions === 1 ? 'query' : 'queries'} of ${database} `
             + `got worse${back}`)
+    }
+}
+
+const report = (
+    result: MigrationReport,
+    json: boolean,
+    failOn: Severity,
+    print: (line: string) => void,
+): void => {
+    if (json) {
+        print(JSON.stringify(result, null, 2))
+    } else {
+        for (const line of formatReport(result)) {
+            print(line)
+        }
+    }
+
+    if (failed(result, failOn)) {
+        throw new CliError(json ? '' : `The migration check found ${result.counts.error} errors and `
+            + `${result.counts.warning} warnings`)
     }
 }
 
@@ -623,6 +700,16 @@ const main = async (argv: string[]): Promise<void> => {
         return
     }
 
+    if (argv[0] === 'migration-check' && argv.some((item) => item === '--server' || item.startsWith('--server='))) {
+        await run(argv, async () => {
+            throw new CliError('The check with --server works without Strata')
+        }, (line) => {
+            console.log(line)
+        })
+
+        return
+    }
+
     const origin = process.env.STRATA_URL ?? `http://127.0.0.1:${process.env.STRATA_PORT ?? '80'}`
     const askCode = process.stdin.isTTY ? () => askLine('Code from the authenticator app: ', false) : null
 
@@ -633,7 +720,12 @@ const main = async (argv: string[]): Promise<void> => {
 
 if (/cli\.m?js$/.test(process.argv[1] ?? '')) {
     main(process.argv.slice(2)).catch((failure: unknown) => {
-        console.error(failure instanceof Error ? failure.message : String(failure))
+        const message = failure instanceof Error ? failure.message : String(failure)
+
+        if (message !== '') {
+            console.error(message)
+        }
+
         process.exitCode = 1
     })
 }

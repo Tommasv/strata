@@ -87,6 +87,15 @@ const tabs = computed(() => [
             },
         ]
         : [],
+    ...connection.value?.engine === 'mariadb'
+        ? [
+            {
+                to: `${root.value}/migration-check`,
+                label: 'Migration check',
+                icon: ShieldCheck,
+            },
+        ]
+        : [],
     {
         to: `${root.value}/search`,
         label: 'Search',

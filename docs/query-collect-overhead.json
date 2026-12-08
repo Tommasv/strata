@@ -1,0 +1,89 @@
+{
+    "server": "10.11.20-MariaDB-ubu2204",
+    "rows": 200000,
+    "seconds": 15,
+    "workers": 4,
+    "harvestEverySeconds": 5,
+    "summary": [
+        {
+            "mode": "off",
+            "queriesPerSecond": 63720,
+            "harvestMs": 0
+        },
+        {
+            "mode": "collecting slower than 10 ms",
+            "queriesPerSecond": 63379,
+            "harvestMs": 1
+        },
+        {
+            "mode": "collecting every query",
+            "queriesPerSecond": 58299,
+            "harvestMs": 762
+        }
+    ],
+    "results": [
+        {
+            "mode": "off",
+            "round": 1,
+            "queriesPerSecond": 60552,
+            "harvests": 0,
+            "harvestMs": 0
+        },
+        {
+            "mode": "collecting slower than 10 ms",
+            "round": 1,
+            "queriesPerSecond": 60345,
+            "harvests": 3,
+            "harvestMs": 1
+        },
+        {
+            "mode": "collecting every query",
+            "round": 1,
+            "queriesPerSecond": 58667,
+            "harvests": 3,
+            "harvestMs": 718
+        },
+        {
+            "mode": "off",
+            "round": 2,
+            "queriesPerSecond": 65088,
+            "harvests": 0,
+            "harvestMs": 0
+        },
+        {
+            "mode": "collecting slower than 10 ms",
+            "round": 2,
+            "queriesPerSecond": 64561,
+            "harvests": 3,
+            "harvestMs": 1
+        },
+        {
+            "mode": "collecting every query",
+            "round": 2,
+            "queriesPerSecond": 58171,
+            "harvests": 3,
+            "harvestMs": 702
+        },
+        {
+            "mode": "off",
+            "round": 3,
+            "queriesPerSecond": 65520,
+            "harvests": 0,
+            "harvestMs": 0
+        },
+        {
+            "mode": "collecting slower than 10 ms",
+            "round": 3,
+            "queriesPerSecond": 65230,
+            "harvests": 3,
+            "harvestMs": 1
+        },
+        {
+            "mode": "collecting every query",
+            "round": 3,
+            "queriesPerSecond": 58058,
+            "harvests": 3,
+            "harvestMs": 867
+        }
+    ]
+}

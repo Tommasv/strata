@@ -1,4 +1,5 @@
 import { openDatabase } from './sqliteBinding.js'
+import { createQueryStatsStore } from './queryStats/store.js'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { emptyLayout, renameInLayout, type SidebarLayout } from './sidebar.js'
@@ -257,6 +258,7 @@ export const createStore = (path: string) => {
 
     return {
         close: () => db.close(),
+        queryStats: createQueryStatsStore(db),
         addHistory: (entry: Omit<HistoryEntry, 'id' | 'createdAt' | 'favorite'>): number => Number(db.prepare(`
             INSERT INTO history (connection_id, database_name, sql, created_at, duration_ms, row_count, error)
             VALUES (?, ?, ?, ?, ?, ?, ?)

@@ -35,6 +35,11 @@ const props = defineProps<{
     writable: boolean
 }>()
 
+const emit = defineEmits<{
+    indexCreated: [table: string, indexName: string]
+    indexRemoved: [table: string, indexName: string]
+}>()
+
 type Trial = {
     table: string
     indexName: string
@@ -212,6 +217,7 @@ const tryIndex = async (suggestion: Suggestion) => {
             indexSql: suggestion.sql,
             measure: true,
         })
+        emit('indexCreated', trial.value.table, trial.value.indexName)
     } catch (failure) {
         error.value = (failure as Error).message
     } finally {
@@ -228,6 +234,7 @@ const removeTrial = async () => {
         table: trial.value.table,
         indexName: trial.value.indexName,
     })
+    emit('indexRemoved', trial.value.table, trial.value.indexName)
     trial.value = null
 }
 
@@ -506,6 +513,7 @@ const accessClass = (access: ExplainRow['access']): string => {
 
 .summary {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 14px;
     padding: 14px 16px;
@@ -537,8 +545,10 @@ const accessClass = (access: ExplainRow['access']): string => {
 
 .summary-text {
     display: flex;
+    flex: 1 1 220px;
     flex-direction: column;
     gap: 2px;
+    min-width: 0;
 }
 
 .small {

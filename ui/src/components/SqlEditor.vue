@@ -9,6 +9,7 @@ import { darkTheme } from '../theme'
 const props = defineProps<{
     modelValue: string
     schema: Record<string, string[]>
+    hint?: string
 }>()
 
 const emit = defineEmits<{
@@ -58,7 +59,7 @@ const create = () => {
             ...(darkTheme.value ? [oneDark] : []),
             surface,
             EditorView.lineWrapping,
-            placeholder('SELECT * FROM table WHERE … — press ⌘↵ to run, Advise to explain'),
+            placeholder(props.hint ?? 'SELECT * FROM table WHERE … — press ⌘↵ to run, Advise to explain'),
             sql({
                 dialect: MariaSQL,
                 schema: props.schema,

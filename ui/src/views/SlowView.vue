@@ -5,12 +5,17 @@ import {
     CircleAlert,
     CircleCheck,
     FileText,
+    Flag,
     Gauge,
+    History,
     Pause,
     Play,
+    Power,
+    RefreshCw,
     Server,
     Sparkles,
     SquareTerminal,
+    Trash2,
 } from 'lucide-vue-next'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -26,12 +31,46 @@ import {
     type SlowLogStatus,
 } from '../api'
 import AdvisorPanel from '../components/AdvisorPanel.vue'
+import CompareCard from '../components/CompareCard.vue'
+import IndexHealthCard from '../components/IndexHealthCard.vue'
 import { askConfirmation } from '../confirm'
 import { bytes, count } from '../format'
 
 const props = defineProps<{
     writable: boolean
 }>()
+
+type CollectStatus = {
+    enabled: boolean
+    thresholdMs: number | null
+    enabledAt: string | null
+    source: 'performance_schema' | 'slow-log' | null
+    lastHarvestAt: string | null
+    error: string | null
+    overflow: boolean
+    canEnable: boolean
+    notice: string
+    collectedFrom: string | null
+    collectedTo: string | null
+}
+
+type CollectedGroup = SlowGroup & {
+    hash: string
+    firstSeen: string
+    keys: string[] | null
+}
+
+type Marker = {
+    id: number
+    at: string
+    label: string
+}
+
+type Collected = {
+    status: CollectStatus
+    groups: CollectedGroup[]
+    markers: Marker[]
+}
 
 type Check = {
     state: 'running' | 'done' | 'skipped' | 'failed'
@@ -45,7 +84,14 @@ const router = useRouter()
 const connection = String(route.params.connection)
 const database = String(route.params.database)
 const root = `/api/c/${encodeURIComponent(connection)}`
-const source = ref<'server' | 'file'>('server')
+const source = ref<'server' | 'file' | 'collected'>('server')
+const collected = ref<Collected | null>(null)
+const canCollect = ref(false)
+const hours = ref(24)
+const collectThreshold = ref(10)
+const markLabel = ref('')
+const marking = ref(false)
+const healthKey = ref(0)
 const status = ref<SlowLogStatus | null>(null)
 const file = ref<SlowLogFile | null>(null)
 const fileName = ref<string | null>(null)
@@ -61,9 +107,17 @@ const now = ref(Date.now())
 let timer: ReturnType<typeof setInterval> | null = null
 
 const keyOf = (group: SlowGroup) => `${group.database ?? ''}\u0000${group.pattern}`
-const allGroups = computed(() => (source.value === 'server' ? status.value?.groups : file.value?.groups) ?? [])
-const groups = computed(() => allGroups.value
-    .filter((group) => ! onlyThis.value || group.database === null || group.database === database))
+const allGroups = computed((): SlowGroup[] => {
+    if (source.value === 'collected') {
+        return collected.value?.groups ?? []
+    }
+
+    return (source.value === 'server' ? status.value?.groups : file.value?.groups) ?? []
+})
+const groups = computed(() => allGroups.value.filter((group) => source.value === 'collected' || ! onlyThis.value
+    || group.database === null || group.database === database))
+const collecting = computed(() => collected.value?.status.enabled === true)
+const keysOf = (group: SlowGroup): string[] | null => 'keys' in group ? (group as CollectedGroup).keys : null
 const totalTime = computed(() => groups.value.reduce((total, group) => total + group.totalMs, 0))
 const totalCount = computed(() => groups.value.reduce((total, group) => total + group.count, 0))
 const hasRows = computed(() => groups.value.some((group) => group.rowsExamined !== null))
@@ -97,6 +151,143 @@ const clock = (value: string): string => new Date(value).toLocaleTimeString([], 
     hour: '2-digit',
     minute: '2-digit',
 })
+
+const sourceLabel = (value: CollectStatus['source']): string => value === 'performance_schema'
+    ? 'performance_schema'
+    : 'slow query log'
+
+const moment = (value: string): string => new Date(value).toLocaleString([], {
+    day: 'numeric',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+})
+
+const collectRoot = `${base(connection, database)}/query-stats`
+
+const loadCollected = async (): Promise<boolean> => {
+    const from = new Date(Date.now() - hours.value * 3600000).toISOString()
+
+    try {
+        collected.value = await get<Collected>(`${collectRoot}?from=${encodeURIComponent(from)}`)
+
+        return true
+    } catch (failure) {
+        if (source.value === 'collected') {
+            error.value = (failure as Error).message
+        }
+
+        return false
+    }
+}
+
+const turnOn = async () => {
+    error.value = null
+
+    if (collected.value?.status.source !== 'performance_schema') {
+        const answer = await askConfirmation({
+            title: `Collect the queries of ${database}?`,
+            message: collected.value?.status.notice ?? '',
+            action: 'Start collecting',
+        })
+
+        if (answer === null) {
+            return
+        }
+    }
+
+    busy.value = true
+
+    try {
+        await post(`${collectRoot}/enable`, {
+            thresholdMs: collectThreshold.value,
+            confirmed: true,
+        })
+        await loadCollected()
+    } catch (failure) {
+        error.value = (failure as Error).message
+    } finally {
+        busy.value = false
+    }
+}
+
+const turnOff = async (forget: boolean) => {
+    if (forget) {
+        const answer = await askConfirmation({
+            title: `Delete the collected queries of ${database}?`,
+            message: 'Collecting stops and Strata deletes every query and change marker it collected for this '
+                + 'database. The database itself is not touched.',
+            action: 'Delete collected data',
+        })
+
+        if (answer === null) {
+            return
+        }
+    }
+
+    busy.value = true
+    error.value = null
+
+    try {
+        await post(`${collectRoot}/disable`, {
+            forget,
+        })
+        await loadCollected()
+    } catch (failure) {
+        error.value = (failure as Error).message
+    } finally {
+        busy.value = false
+    }
+}
+
+const collectNow = async () => {
+    busy.value = true
+    error.value = null
+
+    try {
+        await post(`${collectRoot}/harvest`)
+        await loadCollected()
+        checks.value = new Map()
+    } catch (failure) {
+        error.value = (failure as Error).message
+    } finally {
+        busy.value = false
+    }
+}
+
+const addMarker = async (label: string) => {
+    marking.value = true
+
+    try {
+        await post(`${collectRoot}/markers`, {
+            label,
+        })
+        markLabel.value = ''
+        await loadCollected()
+    } catch (failure) {
+        error.value = (failure as Error).message
+    } finally {
+        marking.value = false
+    }
+}
+
+const indexChanged = async (what: string, table: string, indexName: string) => {
+    healthKey.value++
+
+    if (collecting.value) {
+        await addMarker(`${what} ${indexName} on ${table}`)
+    }
+}
+
+const chooseSource = async (value: 'server' | 'file' | 'collected') => {
+    source.value = value
+    error.value = null
+    expanded.value = null
+
+    if (value === 'collected') {
+        await loadCollected()
+    }
+}
 
 const refresh = async () => {
     now.value = Date.now()
@@ -279,13 +470,26 @@ const findingsOf = (group: SlowGroup) => {
     }
 }
 
+let ticks = 0
+
 onMounted(async () => {
     await refresh()
+    canCollect.value = await loadCollected()
+
+    if (collecting.value) {
+        source.value = 'collected'
+    }
+
     timer = setInterval(() => {
         now.value = Date.now()
+        ticks++
 
         if (source.value === 'server' && status.value?.recording) {
             void refresh()
+        }
+
+        if (source.value === 'collected' && collecting.value && ticks % 20 === 0) {
+            void loadCollected()
         }
     }, 3000)
 })
@@ -300,23 +504,32 @@ onBeforeUnmount(() => {
 <template>
     <div class="page">
         <div class="card head">
-            <span class="head-icon" :class="{ on: status?.recording }"><Gauge class="icon" /></span>
+            <span class="head-icon" :class="{ on: status?.recording || collecting }"><Gauge class="icon" /></span>
             <div class="head-text">
                 <h3>{{ status?.recording ? 'Recording slow queries' : 'Find the queries that cost the most time' }}</h3>
-                <p class="muted small">
-                    {{ source === 'server'
-                        ? status?.description
-                        : 'Open a MariaDB slow query log or a PostgreSQL log with durations '
-                            + '(log_min_duration_statement), also as .gz or .zst. The file is read on the fly and '
-                            + 'not stored.' }}
+                <p v-if="source === 'server'" class="muted small">{{ status?.description }}</p>
+                <p v-else-if="source === 'file'" class="muted small">
+                    Open a MariaDB slow query log or a PostgreSQL log with durations (log_min_duration_statement),
+                    also as .gz or .zst. The file is read on the fly and not stored.
+                </p>
+                <p v-else class="muted small">
+                    Strata collects the queries of {{ database }} in the background, keeps them for 30 days and shows
+                    which shapes cost the most time, which indexes they use and what changed after a change.
                 </p>
             </div>
             <div class="segmented">
-                <button :class="{ active: source === 'server' }" @click="source = 'server'">
+                <button :class="{ active: source === 'server' }" @click="chooseSource('server')">
                     <Server class="icon-sm" />Server
                 </button>
-                <button :class="{ active: source === 'file' }" @click="source = 'file'">
+                <button :class="{ active: source === 'file' }" @click="chooseSource('file')">
                     <FileText class="icon-sm" />Log file
+                </button>
+                <button
+                    v-if="canCollect"
+                    :class="{ active: source === 'collected' }"
+                    @click="chooseSource('collected')"
+                >
+                    <History class="icon-sm" />Collected
                 </button>
             </div>
         </div>
@@ -362,6 +575,65 @@ onBeforeUnmount(() => {
                 </button>
             </template>
         </div>
+        <div v-else-if="source === 'collected'" class="card controls">
+            <template v-if="collecting && collected">
+                <span class="badge success">collecting · {{ thresholdLabel(collected.status.thresholdMs ?? 0) }}</span>
+                <span class="faint small">
+                    {{ sourceLabel(collected.status.source) }}
+                    <template v-if="collected.status.lastHarvestAt">
+                        · read {{ clock(collected.status.lastHarvestAt) }}
+                    </template>
+                </span>
+            </template>
+            <template v-else>
+                <label class="control">
+                    <span class="faint small">Collect queries slower than</span>
+                    <span class="select">
+                        <select v-model.number="collectThreshold">
+                            <option :value="0">every query</option>
+                            <option :value="1">1 ms</option>
+                            <option :value="10">10 ms</option>
+                            <option :value="100">100 ms</option>
+                            <option :value="1000">1 s</option>
+                        </select>
+                        <ChevronDown class="icon-sm chevron" />
+                    </span>
+                </label>
+            </template>
+            <label v-if="collecting || collected?.status.collectedFrom" class="control">
+                <span class="faint small">Show</span>
+                <span class="select">
+                    <select v-model.number="hours" @change="loadCollected">
+                        <option :value="1">last hour</option>
+                        <option :value="6">last 6 hours</option>
+                        <option :value="24">last 24 hours</option>
+                        <option :value="168">last 7 days</option>
+                        <option :value="720">last 30 days</option>
+                    </select>
+                    <ChevronDown class="icon-sm chevron" />
+                </span>
+            </label>
+            <span class="spacer" />
+            <template v-if="collecting">
+                <button class="btn ghost" :disabled="busy" @click="collectNow">
+                    <RefreshCw class="icon-sm" />Read now
+                </button>
+                <button class="btn" :disabled="busy" @click="turnOff(false)"><Power class="icon-sm" />Turn off</button>
+            </template>
+            <template v-else>
+                <button
+                    v-if="collected?.status.collectedFrom"
+                    class="btn ghost"
+                    :disabled="busy"
+                    @click="turnOff(true)"
+                >
+                    <Trash2 class="icon-sm" />Delete data
+                </button>
+                <button class="btn primary" :disabled="busy || ! collected?.status.canEnable" @click="turnOn">
+                    <Play class="icon-sm" />Start collecting
+                </button>
+            </template>
+        </div>
         <div v-else class="card controls">
             <label class="file">
                 <input type="file" accept=".log,.txt,.gz,.zst,text/plain" @change="openFile">
@@ -378,6 +650,20 @@ onBeforeUnmount(() => {
         <div v-if="source === 'server' && status?.notice" class="callout info">
             <CircleAlert class="icon" />{{ status.notice }}
         </div>
+        <div v-if="source === 'collected' && collected?.status.error" class="callout error">
+            <CircleAlert class="icon" />Reading the queries failed: {{ collected.status.error }}
+        </div>
+        <div v-if="source === 'collected' && collecting && collected?.status.overflow" class="callout warning">
+            <CircleAlert class="icon" />The server logged more queries than Strata reads at once (50 000), so some were
+            left out of the totals. Collect only slower queries to keep the numbers complete.
+        </div>
+        <div
+            v-if="source === 'collected' && collected && ! collecting && ! collected.status.canEnable"
+            class="callout info"
+        >
+            <CircleAlert class="icon" />The connection is read-only and the server has no performance_schema digests,
+            so Strata cannot turn on the slow query log to collect queries.
+        </div>
 
         <template v-if="allGroups.length > 0">
             <div class="summary">
@@ -385,7 +671,7 @@ onBeforeUnmount(() => {
                     <strong>{{ count(totalCount) }}</strong> queries in <strong>{{ count(groups.length) }}</strong>
                     shapes · <strong>{{ duration(totalTime) }}</strong> in total
                 </span>
-                <label class="switch">
+                <label v-if="source !== 'collected'" class="switch">
                     <input v-model="onlyThis" type="checkbox">
                     <span class="track" />
                     Only {{ database }}
@@ -407,12 +693,12 @@ onBeforeUnmount(() => {
                 <div class="list-head">
                     <span />
                     <span>Query shape</span>
-                    <span class="num">Count</span>
+                    <span class="num calls">Count</span>
                     <span class="num">Total</span>
                     <span class="num wide">Average</span>
                     <span class="num wide">Max</span>
                     <span v-if="hasRows" class="num wide">Rows read</span>
-                    <span>Advisor</span>
+                    <span class="advisor-head">Advisor</span>
                 </div>
                 <template v-for="group in groups" :key="keyOf(group)">
                     <div class="item" :class="{ open: expanded === keyOf(group) }" @click="toggle(group)">
@@ -423,9 +709,20 @@ onBeforeUnmount(() => {
                         <div class="sql-cell">
                             <code class="sql">{{ group.pattern }}</code>
                             <span class="faint small">
-                                {{ group.database ?? 'no database' }}
-                                <template v-if="group.lastSeen"> · last {{ group.lastSeen.slice(11, 19) }}</template>
+                                <template v-if="source === 'collected'">
+                                    <template v-if="group.lastSeen">last {{ moment(group.lastSeen) }}</template>
+                                    <template v-if="keysOf(group)">
+                                        · {{ keysOf(group)?.length ? `uses ${keysOf(group)?.join(', ')}` : 'no index' }}
+                                    </template>
+                                </template>
+                                <template v-else>
+                                    {{ group.database ?? 'no database' }}
+                                    <template v-if="group.lastSeen">
+                                        · last {{ group.lastSeen.slice(11, 19) }}
+                                    </template>
+                                </template>
                                 <span class="narrow">
+                                    <span class="phone">&nbsp;· {{ count(group.count) }}×</span>
                                     · avg {{ duration(group.averageMs) }} · max {{ duration(group.maxMs) }}
                                 </span>
                             </span>
@@ -433,7 +730,7 @@ onBeforeUnmount(() => {
                                 <span :style="{ width: `${Math.max(group.totalMs / heaviest * 100, 1)}%` }" />
                             </span>
                         </div>
-                        <span class="num">{{ count(group.count) }}×</span>
+                        <span class="num calls">{{ count(group.count) }}×</span>
                         <span class="num strong">{{ duration(group.totalMs) }}</span>
                         <span class="num wide">{{ duration(group.averageMs) }}</span>
                         <span class="num wide">{{ duration(group.maxMs) }}</span>
@@ -487,11 +784,30 @@ onBeforeUnmount(() => {
                             :sql="group.sample"
                             :root="base(connection, group.database ?? database)"
                             :writable="props.writable && (group.database ?? database) === database"
+                            @index-created="(table, name) => indexChanged('Added', table, name)"
+                            @index-removed="(table, name) => indexChanged('Removed', table, name)"
                         />
                     </div>
                 </template>
             </div>
         </template>
+        <div v-else-if="source === 'collected' && collected" class="card empty-state">
+            <span class="empty-icon"><History class="icon" /></span>
+            <template v-if="collecting">
+                <h3>Waiting for queries</h3>
+                <p>
+                    Strata reads the server every minute. Use the application; queries of {{ database }}
+                    ({{ thresholdLabel(collected.status.thresholdMs ?? 0) }}) appear here.
+                </p>
+            </template>
+            <template v-else>
+                <h3>Collecting is off for {{ database }}</h3>
+                <p>
+                    Turn it on to see over hours and days which queries cost the most time, which indexes they use
+                    and whether a change helped. It stays on until you turn it off, also after Strata restarts.
+                </p>
+            </template>
+        </div>
         <div
             v-else-if="source === 'server' ? status?.available || status?.recording : file !== null"
             class="card empty-state"
@@ -504,6 +820,26 @@ onBeforeUnmount(() => {
             </p>
             <p v-else>Nothing in the log is slower than the threshold.</p>
         </div>
+
+        <template v-if="source === 'collected' && collected">
+            <form v-if="collecting" class="card controls" @submit.prevent="addMarker(markLabel.trim())">
+                <Flag class="icon-sm faint" />
+                <input
+                    v-model="markLabel"
+                    class="input marker-input"
+                    maxlength="200"
+                    placeholder="What changed, e.g. new index on orders.status"
+                    aria-label="What changed"
+                >
+                <button class="btn" type="submit" :disabled="marking || markLabel.trim() === ''">Mark a change</button>
+            </form>
+            <CompareCard
+                v-if="collected.markers.length > 0 || collecting"
+                :root="base(connection, database)"
+                :markers="collected.markers"
+            />
+            <IndexHealthCard :key="healthKey" :root="base(connection, database)" />
+        </template>
     </div>
 </template>
 
@@ -565,6 +901,11 @@ h3 {
 
 .spacer {
     flex: 1;
+}
+
+.marker-input {
+    flex: 1;
+    min-width: 180px;
 }
 
 .file {
@@ -640,6 +981,41 @@ h3 {
 
     .narrow {
         display: inline;
+    }
+}
+
+.phone {
+    display: none;
+}
+
+@container (max-width: 520px) {
+    .list-head,
+    .item,
+    .with-rows .list-head,
+    .with-rows .item {
+        grid-template-columns: 16px minmax(0, 1fr) 68px;
+        gap: 10px;
+    }
+
+    .calls,
+    .advisor-head {
+        display: none;
+    }
+
+    .phone {
+        display: inline;
+    }
+
+    .verdict {
+        grid-column: 2 / -1;
+    }
+
+    .verdict:empty {
+        display: none;
+    }
+
+    .detail {
+        padding-left: 14px;
     }
 }
 

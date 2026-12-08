@@ -14,6 +14,7 @@ import SearchView from './views/SearchView.vue'
 import SettingsView from './views/SettingsView.vue'
 import ServerView from './views/ServerView.vue'
 import ObjectsView from './views/ObjectsView.vue'
+import MigrationView from './views/MigrationView.vue'
 import SlowView from './views/SlowView.vue'
 import StatesView from './views/StatesView.vue'
 import TablesView from './views/TablesView.vue'
@@ -89,6 +90,10 @@ const router = createRouter({
                 {
                     path: 'slow',
                     component: SlowView,
+                },
+                {
+                    path: 'migration-check',
+                    component: MigrationView,
                 },
                 {
                     path: 'search',

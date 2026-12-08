@@ -56,6 +56,7 @@ import {
 } from '../querycheck.js'
 import { isReadStatement, splitStatements } from '../sql.js'
 import { markOpened, normalizeLayout } from '../sidebar.js'
+import { createQueryCollector } from '../queryStats/collector.js'
 import { parseSlowLog } from '../slowlog.js'
 import { createSnapshotService, NotFound, type SnapshotService } from '../snapshots.js'
 import type { Settings } from '../settings.js'
@@ -66,6 +67,8 @@ import { applyValueFunction, isValueFunction } from '../valueFunctions.js'
 import { createSecretBox } from '../secrets.js'
 import { createSsoClient, type SsoClient } from '../sso.js'
 import { newSetupCode, registerAuth } from './authRoutes.js'
+import { registerMigrationRoutes } from './migrationRoutes.js'
+import { registerQueryStatsRoutes } from './queryStatsRoutes.js'
 import { registerSettingsRoutes } from './settingsRoutes.js'
 
 const isUpload = (value: unknown): value is {
@@ -1055,6 +1058,24 @@ export const createApp = (options: AppOptions): {
         async (request) => checkRewrite(await databaseFor(request.params), request.params.database,
             String(request.body.sql ?? ''), String(request.body.rewrite ?? ''), config.queryTimeoutSeconds),
     )
+
+    const queryCollector = createQueryCollector({
+        stats: store.queryStats,
+        clients: () => clients,
+        recording: async (id) => (await engines.get(id)?.slowLog.status())?.recording === true,
+    })
+    queryCollector.start()
+    app.addHook('onClose', queryCollector.stop)
+    registerMigrationRoutes(app, {
+        databaseFor,
+        collectedKeys: (connection, database) => store.queryStats.patternKeys(connection, database,
+            new Date(Date.now() - 30 * 86400000).toISOString()),
+    })
+    registerQueryStatsRoutes(app, {
+        databaseFor,
+        stats: store.queryStats,
+        collector: queryCollector,
+    })
 
     const stateBefore = async (engine: Engine, database: string, baseline: Baseline | null) => {
         if (baseline === null) {

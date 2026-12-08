@@ -55,7 +55,8 @@ STRATA_CONNECTIONS_FILE=./my-connections.local.yaml docker compose up --build st
 | Test data | Insert up to 10 000 made-up rows into a table: values follow column names and types (e-mails, names, phones, addresses, dates, enums, JSON), foreign keys point to existing rows and unique columns stay unique; a sample is shown before anything is inserted |
 | Schema comparison | Compare with another database or a saved state and get the ALTER statements as a migration |
 | Live queries | Watch what the application sends to the server for 10 minutes, grouped, with N+1 detection |
-| Slow queries | Record slow queries for a while or open a slow query log, grouped by shape and sorted by total time, and check the worst ones with the advisor |
+| Slow queries | Record slow queries for a while or open a slow query log, grouped by shape and sorted by total time, and check the worst ones with the advisor; for MariaDB also collect them in the background (off until you turn it on per database), compare before and after a change and find duplicate and unused indexes |
+| Migration check | MariaDB and MySQL: say for each statement of a migration whether the server changes the table instantly, rebuilds it in place or copies it while writes wait, with the real table size, an estimate and a safer form; `strata migration-check` exits with 1 for CI |
 | Structure editing | Create tables with columns and a primary key; add, change, drop and drag columns into place; indexes and foreign keys; rename, copy (with or without rows), empty or drop tables; optional state first |
 | Views and routines | List views, triggers, procedures, functions and events with their definitions; create, edit and drop them from templates, with the old definition put back when a new one fails |
 | Table operations | Change the storage engine, convert the collation, set the comment and the next AUTO_INCREMENT; CHECK, ANALYZE, OPTIMIZE and REPAIR (VACUUM and REINDEX in PostgreSQL and SQLite) |
@@ -169,6 +170,40 @@ docker exec strata strata databases
 `--connection <id>` picks a connection (default: the first one). `save` waits until the state is complete and exits
 with a non-zero code when saving fails, so `strata save shop && ./migrate` only migrates with a saved state. Restoring
 needs the database name in `--confirm`.
+
+#### Migration check
+
+The Migration check tab (MariaDB connections) and `strata migration-check` read a migration and say what each
+statement does to its table on the connected server: nothing, an instant change, a change in place while writes go
+on, a rebuild, or a copy that blocks writes. It uses the server version and the real size of the tables, estimates
+the time and also flags new NOT NULL columns without a default, lossy type changes, dropped columns and indexes that
+queries use, foreign keys, renames and large unbatched UPDATEs. Every rule is described with a bad and a good example
+in [docs/migration-rules.md](docs/migration-rules.md); the behaviour was measured on MariaDB 10.6, 10.11 and 11.4
+and MySQL 8.0 and 8.4.
+
+```bash
+docker exec -i strata strata migration-check shop - < migrations/2024-05-01.sql
+docker exec strata strata migration-check --server mysql:8.4 /app/data/migrations --json
+```
+
+Give files, folders (read recursively, in the order of their names) or `-` for standard input. It exits with 1 when
+it finds an error or a warning (`--fail-on error` only for errors); `--json` prints the whole report. `--server`
+checks without a connection for a given server (`mariadb:10.11`, `mysql:8.0`; without a patch number the
+latest release of that version), without table sizes. Mark a statement you have thought through with `-- strata:allow drop-column` to keep it out of the count.
+
+#### Collected queries
+
+On the Slow queries tab of a MariaDB database, Collected keeps the queries of that database for 30 days in 5-minute
+steps: count, total, average and longest time, rows read and the indexes each shape uses. Collecting is off until you
+turn it on for the database. Strata reads `performance_schema` statement digests when the server has them; otherwise
+it turns on the slow query log of the server (`log_output` TABLE) with the threshold you choose, reads it every
+minute and switches the settings back when the last database stops collecting. On a test server with 60 000 short
+queries a second, collecting queries slower than 10 ms cost under 1 % of throughput and collecting every query about
+9 % ([measurement](docs/query-collect-overhead.json), `test/bench/collect-overhead.ts`).
+
+Mark a change (trying an index from the advisor marks it on its own) to compare each query shape before and after.
+Index health lists indexes that repeat another one or that no collected query used, with the statement to drop them.
+The migration check uses the collected queries to warn before dropping an index they need.
 
 #### Data per git branch
 

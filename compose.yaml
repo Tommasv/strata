@@ -135,6 +135,41 @@ services:
             test-pg:
                 condition: service_healthy
 
+    probe-db:
+        profiles: [probe]
+        image: ${STRATA_PROBE_IMAGE:-mariadb:11.4}
+        environment:
+            MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: '1'
+            MARIADB_DATABASE: probe
+            MYSQL_ALLOW_EMPTY_PASSWORD: '1'
+            MYSQL_DATABASE: probe
+        command: ['--innodb-buffer-pool-size=64M', '--performance-schema=OFF', '--skip-log-bin']
+        mem_limit: 700m
+        tmpfs:
+            - /var/lib/mysql
+        healthcheck:
+            test: ['CMD-SHELL', 'mariadb-admin ping -h 127.0.0.1 2>/dev/null || mysqladmin ping -h 127.0.0.1']
+            interval: 3s
+            timeout: 3s
+            retries: 60
+
+    probe:
+        profiles: [probe]
+        build:
+            context: .
+            target: dev
+        working_dir: /app
+        environment:
+            PROBE_DB_HOST: probe-db
+            PROBE_OUTPUT: docs/ddl-probe/${STRATA_PROBE_NAME:-result}.json
+        volumes:
+            - .:/app
+            - /app/node_modules
+        command: ['npx', 'tsx', 'test/bench/ddl-probe.ts']
+        depends_on:
+            probe-db:
+                condition: service_healthy
+
 volumes:
     strata-data:
     demo-db:

@@ -1,0 +1,678 @@
+{
+    "server": "8.4.13",
+    "flavor": "mysql",
+    "rows": 400000,
+    "tableBytes": 82460672,
+    "fillMs": 1711,
+    "measuredAt": "2026-12-08",
+    "cases": [
+        {
+            "id": "add-column-nullable",
+            "alter": "ADD COLUMN x INT NULL",
+            "algorithm": "INSTANT",
+            "lock": "DEFAULT",
+            "refused": {
+                "LOCK=NONE": "Incorrect usage of ALGORITHM=INSTANT and LOCK=NONE/SHARED/EXCLUSIVE",
+                "LOCK=SHARED": "Incorrect usage of ALGORITHM=INSTANT and LOCK=NONE/SHARED/EXCLUSIVE",
+                "LOCK=EXCLUSIVE": "Incorrect usage of ALGORITHM=INSTANT and LOCK=NONE/SHARED/EXCLUSIVE"
+            },
+            "defaultMs": 4,
+            "rebuilt": false,
+            "writesWaited": null,
+            "insertMs": 1,
+            "error": null
+        },
+        {
+            "id": "add-column-default",
+            "alter": "ADD COLUMN x INT NOT NULL DEFAULT 0",
+            "algorithm": "INSTANT",
+            "lock": "DEFAULT",
+            "refused": {
+                "LOCK=NONE": "Incorrect usage of ALGORITHM=INSTANT and LOCK=NONE/SHARED/EXCLUSIVE",
+                "LOCK=SHARED": "Incorrect usage of ALGORITHM=INSTANT and LOCK=NONE/SHARED/EXCLUSIVE",
+                "LOCK=EXCLUSIVE": "Incorrect usage of ALGORITHM=INSTANT and LOCK=NONE/SHARED/EXCLUSIVE"
+            },
+            "defaultMs": 4,
+            "rebuilt": false,
+            "writesWaited": null,
+            "insertMs": 1,
+            "error": null
+        },
+        {
+            "id": "add-column-not-null-no-default",
+            "alter": "ADD COLUMN x INT NOT NULL",
+            "algorithm": "INSTANT",
+            "lock": "DEFAULT",
+            "refused": {
+                "LOCK=NONE": "Incorrect usage of ALGORITHM=INSTANT and LOCK=NONE/SHARED/EXCLUSIVE",
+                "LOCK=SHARED": "Incorrect usage of ALGORITHM=INSTANT and LOCK=NONE/SHARED/EXCLUSIVE",
+                "LOCK=EXCLUSIVE": "Incorrect usage of ALGORITHM=INSTANT and LOCK=NONE/SHARED/EXCLUSIVE"
+            },
+            "defaultMs": 4,
+            "rebuilt": false,
+            "writesWaited": null,
+            "insertMs": 1,
+            "error": null
+        },
+        {
+            "id": "add-column-after",
+            "alter": "ADD COLUMN x INT NULL AFTER a",
+            "algorithm": "INSTANT",
+            "lock": "DEFAULT",
+            "refused": {
+                "LOCK=NONE": "Incorrect usage of ALGORITHM=INSTANT and LOCK=NONE/SHARED/EXCLUSIVE",
+                "LOCK=SHARED": "Incorrect usage of ALGORITHM=INSTANT and LOCK=NONE/SHARED/EXCLUSIVE",
+                "LOCK=EXCLUSIVE": "Incorrect usage of ALGORITHM=INSTANT and LOCK=NONE/SHARED/EXCLUSIVE"
+            },
+            "defaultMs": 4,
+            "rebuilt": false,
+            "writesWaited": null,
+            "insertMs": 0,
+            "error": null
+        },
+        {
+            "id": "add-column-first",
+            "alter": "ADD COLUMN x INT NULL FIRST",
+            "algorithm": "INSTANT",
+            "lock": "DEFAULT",
+            "refused": {
+                "LOCK=NONE": "Incorrect usage of ALGORITHM=INSTANT and LOCK=NONE/SHARED/EXCLUSIVE",
+                "LOCK=SHARED": "Incorrect usage of ALGORITHM=INSTANT and LOCK=NONE/SHARED/EXCLUSIVE",
+                "LOCK=EXCLUSIVE": "Incorrect usage of ALGORITHM=INSTANT and LOCK=NONE/SHARED/EXCLUSIVE"
+            },
+            "defaultMs": 3,
+            "rebuilt": false,
+            "writesWaited": null,
+            "insertMs": 0,
+            "error": null
+        },
+        {
+            "id": "add-column-auto-increment",
+            "alter": "DROP PRIMARY KEY, ADD COLUMN x INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY FIRST",
+            "algorithm": "INPLACE",
+            "lock": "SHARED",
+            "refused": {
+                "INSTANT": "ALGORITHM=INSTANT is not supported. Reason: Adding an auto-increment column requires a lock. Try ALGORITHM=COPY/INPLACE.",
+                "LOCK=NONE": "LOCK=NONE is not supported. Reason: Adding an auto-increment column requires a lock. Try LOCK=SHARED."
+            },
+            "defaultMs": 633,
+            "rebuilt": true,
+            "writesWaited": true,
+            "insertMs": 582,
+            "error": null
+        },
+        {
+            "id": "add-column-stored",
+            "alter": "ADD COLUMN x INT AS (a + 1) STORED",
+            "algorithm": "COPY",
+            "lock": "SHARED",
+            "refused": {
+                "INSTANT": "ALGORITHM=INSTANT is not supported for this operation. Try ALGORITHM=COPY/INPLACE.",
+                "INPLACE": "ALGORITHM=INPLACE is not supported for this operation. Try ALGORITHM=COPY.",
+                "LOCK=NONE": "LOCK=NONE is not supported. Reason: COPY algorithm requires a lock. Try LOCK=SHARED."
+            },
+            "defaultMs": 1355,
+            "rebuilt": true,
+            "writesWaited": true,
+            "insertMs": 1305,
+            "error": null
+        },
+        {
+            "id": "add-column-virtual",
+            "alter": "ADD COLUMN x INT AS (a + 1) VIRTUAL",
+            "algorithm": "INSTANT",
+            "lock": "DEFAULT",
+            "refused": {
+                "LOCK=NONE": "Incorrect usage of ALGORITHM=INSTANT and LOCK=NONE/SHARED/EXCLUSIVE",
+                "LOCK=SHARED": "Incorrect usage of ALGORITHM=INSTANT and LOCK=NONE/SHARED/EXCLUSIVE",
+                "LOCK=EXCLUSIVE": "Incorrect usage of ALGORITHM=INSTANT and LOCK=NONE/SHARED/EXCLUSIVE"
+            },
+            "defaultMs": 3,
+            "rebuilt": false,
+            "writesWaited": null,
+            "insertMs": 0,
+            "error": null
+        },
+        {
+            "id": "drop-column",
+            "alter": "DROP COLUMN h",
+            "algorithm": "INSTANT",
+            "lock": "DEFAULT",
+            "refused": {
+                "LOCK=NONE": "Incorrect usage of ALGORITHM=INSTANT and LOCK=NONE/SHARED/EXCLUSIVE",
+                "LOCK=SHARED": "Incorrect usage of ALGORITHM=INSTANT and LOCK=NONE/SHARED/EXCLUSIVE",
+                "LOCK=EXCLUSIVE": "Incorrect usage of ALGORITHM=INSTANT and LOCK=NONE/SHARED/EXCLUSIVE"
+            },
+            "defaultMs": 5,
+            "rebuilt": false,
+            "writesWaited": null,
+            "insertMs": 4,
+            "error": null
+        },
+        {
+            "id": "drop-column-indexed",
+            "alter": "DROP COLUMN b",
+            "algorithm": "INPLACE",
+            "lock": "NONE",
+            "refused": {
+                "INSTANT": "ALGORITHM=INSTANT is not supported for this operation. Try ALGORITHM=COPY/INPLACE."
+            },
+            "defaultMs": 367,
+            "rebuilt": true,
+            "writesWaited": false,
+            "insertMs": 1,
+            "error": null
+        },
+        {
+            "id": "rename-column",
+            "alter": "RENAME COLUMN h TO h2",
+            "algorithm": "INSTANT",
+            "lock": "DEFAULT",
+            "refused": {
+                "LOCK=NONE": "Incorrect usage of ALGORITHM=INSTANT and LOCK=NONE/SHARED/EXCLUSIVE",
+                "LOCK=SHARED": "Incorrect usage of ALGORITHM=INSTANT and LOCK=NONE/SHARED/EXCLUSIVE",
+                "LOCK=EXCLUSIVE": "Incorrect usage of ALGORITHM=INSTANT and LOCK=NONE/SHARED/EXCLUSIVE"
+            },
+            "defaultMs": 4,
+            "rebuilt": false,
+            "writesWaited": null,
+            "insertMs": 1,
+            "error": null
+        },
+        {
+            "id": "change-rename-column",
+            "alter": "CHANGE COLUMN h h2 VARCHAR(20) NULL",
+            "algorithm": "INSTANT",
+            "lock": "DEFAULT",
+            "refused": {
+                "LOCK=NONE": "Incorrect usage of ALGORITHM=INSTANT and LOCK=NONE/SHARED/EXCLUSIVE",
+                "LOCK=SHARED": "Incorrect usage of ALGORITHM=INSTANT and LOCK=NONE/SHARED/EXCLUSIVE",
+                "LOCK=EXCLUSIVE": "Incorrect usage of ALGORITHM=INSTANT and LOCK=NONE/SHARED/EXCLUSIVE"
+            },
+            "defaultMs": 4,
+            "rebuilt": false,
+            "writesWaited": null,
+            "insertMs": 0,
+            "error": null
+        },
+        {
+            "id": "varchar-extend-same-bytes",
+            "alter": "MODIFY c VARCHAR(150) NULL",
+            "algorithm": "INPLACE",
+            "lock": "NONE",
+            "refused": {
+                "INSTANT": "ALGORITHM=INSTANT is not supported for this operation. Try ALGORITHM=COPY/INPLACE."
+            },
+            "defaultMs": 2,
+            "rebuilt": false,
+            "writesWaited": null,
+            "insertMs": 0,
+            "error": null
+        },
+        {
+            "id": "varchar-extend-cross-bytes",
+            "alter": "MODIFY b VARCHAR(100) NOT NULL",
+            "algorithm": "COPY",
+            "lock": "SHARED",
+            "refused": {
+                "INSTANT": "ALGORITHM=INSTANT is not supported. Reason: Need to rebuild the table to change column type. Try ALGORITHM=COPY/INPLACE.",
+                "INPLACE": "ALGORITHM=INPLACE is not supported. Reason: Cannot change column type INPLACE. Try ALGORITHM=COPY.",
+                "LOCK=NONE": "LOCK=NONE is not supported. Reason: COPY algorithm requires a lock. Try LOCK=SHARED."
+            },
+            "defaultMs": 1258,
+            "rebuilt": true,
+            "writesWaited": true,
+            "insertMs": 1207,
+            "error": null
+        },
+        {
+            "id": "varchar-shrink",
+            "alter": "MODIFY c VARCHAR(60) NULL",
+            "algorithm": "COPY",
+            "lock": "SHARED",
+            "refused": {
+                "INSTANT": "ALGORITHM=INSTANT is not supported. Reason: Need to rebuild the table to change column type. Try ALGORITHM=COPY/INPLACE.",
+                "INPLACE": "ALGORITHM=INPLACE is not supported. Reason: Cannot change column type INPLACE. Try ALGORITHM=COPY.",
+                "LOCK=NONE": "LOCK=NONE is not supported. Reason: COPY algorithm requires a lock. Try LOCK=SHARED."
+            },
+            "defaultMs": 1413,
+            "rebuilt": true,
+            "writesWaited": true,
+            "insertMs": 1363,
+            "error": null
+        },
+        {
+            "id": "int-to-bigint",
+            "alter": "MODIFY a BIGINT NOT NULL",
+            "algorithm": "COPY",
+            "lock": "SHARED",
+            "refused": {
+                "INSTANT": "ALGORITHM=INSTANT is not supported. Reason: Need to rebuild the table to change column type. Try ALGORITHM=COPY/INPLACE.",
+                "INPLACE": "ALGORITHM=INPLACE is not supported. Reason: Cannot change column type INPLACE. Try ALGORITHM=COPY.",
+                "LOCK=NONE": "LOCK=NONE is not supported. Reason: COPY algorithm requires a lock. Try LOCK=SHARED."
+            },
+            "defaultMs": 1287,
+            "rebuilt": true,
+            "writesWaited": true,
+            "insertMs": 1237,
+            "error": null
+        },
+        {
+            "id": "int-signedness",
+            "alter": "MODIFY g INT NULL",
+            "algorithm": "COPY",
+            "lock": "SHARED",
+            "refused": {
+                "INSTANT": "ALGORITHM=INSTANT is not supported. Reason: Need to rebuild the table to change column type. Try ALGORITHM=COPY/INPLACE.",
+                "INPLACE": "ALGORITHM=INPLACE is not supported. Reason: Cannot change column type INPLACE. Try ALGORITHM=COPY.",
+                "LOCK=NONE": "LOCK=NONE is not supported. Reason: COPY algorithm requires a lock. Try LOCK=SHARED."
+            },
+            "defaultMs": 1273,
+            "rebuilt": true,
+            "writesWaited": true,
+            "insertMs": 1223,
+            "error": null
+        },
+        {
+            "id": "decimal-widen",
+            "alter": "MODIFY e DECIMAL(12,2) NOT NULL DEFAULT 0",
+            "algorithm": "COPY",
+            "lock": "SHARED",
+            "refused": {
+                "INSTANT": "ALGORITHM=INSTANT is not supported. Reason: Need to rebuild the table to change column type. Try ALGORITHM=COPY/INPLACE.",
+                "INPLACE": "ALGORITHM=INPLACE is not supported. Reason: Cannot change column type INPLACE. Try ALGORITHM=COPY.",
+                "LOCK=NONE": "LOCK=NONE is not supported. Reason: COPY algorithm requires a lock. Try LOCK=SHARED."
+            },
+            "defaultMs": 1354,
+            "rebuilt": true,
+            "writesWaited": true,
+            "insertMs": 1304,
+            "error": null
+        },
+        {
+            "id": "enum-append",
+            "alter": "MODIFY f ENUM('x','y','z') NOT NULL DEFAULT 'x'",
+            "algorithm": "INSTANT",
+            "lock": "DEFAULT",
+            "refused": {
+                "LOCK=NONE": "Incorrect usage of ALGORITHM=INSTANT and LOCK=NONE/SHARED/EXCLUSIVE",
+                "LOCK=SHARED": "Incorrect usage of ALGORITHM=INSTANT and LOCK=NONE/SHARED/EXCLUSIVE",
+                "LOCK=EXCLUSIVE": "Incorrect usage of ALGORITHM=INSTANT and LOCK=NONE/SHARED/EXCLUSIVE"
+            },
+            "defaultMs": 2,
+            "rebuilt": false,
+            "writesWaited": null,
+            "insertMs": 0,
+            "error": null
+        },
+        {
+            "id": "enum-insert",
+            "alter": "MODIFY f ENUM('x','z','y') NOT NULL DEFAULT 'x'",
+            "algorithm": "COPY",
+            "lock": "SHARED",
+            "refused": {
+                "INSTANT": "ALGORITHM=INSTANT is not supported. Reason: Need to rebuild the table to change column type. Try ALGORITHM=COPY/INPLACE.",
+                "INPLACE": "ALGORITHM=INPLACE is not supported. Reason: Cannot change column type INPLACE. Try ALGORITHM=COPY.",
+                "LOCK=NONE": "LOCK=NONE is not supported. Reason: COPY algorithm requires a lock. Try LOCK=SHARED."
+            },
+            "defaultMs": 1478,
+            "rebuilt": true,
+            "writesWaited": true,
+            "insertMs": 1428,
+            "error": null
+        },
+        {
+            "id": "make-nullable",
+            "alter": "MODIFY a INT NULL",
+            "algorithm": "INPLACE",
+            "lock": "NONE",
+            "refused": {
+                "INSTANT": "ALGORITHM=INSTANT is not supported for this operation. Try ALGORITHM=COPY/INPLACE."
+            },
+            "defaultMs": 646,
+            "rebuilt": true,
+            "writesWaited": false,
+            "insertMs": 1,
+            "error": null
+        },
+        {
+            "id": "make-nullable-unindexed",
+            "alter": "MODIFY e DECIMAL(10,2) NULL DEFAULT 0",
+            "algorithm": "INPLACE",
+            "lock": "NONE",
+            "refused": {
+                "INSTANT": "ALGORITHM=INSTANT is not supported for this operation. Try ALGORITHM=COPY/INPLACE."
+            },
+            "defaultMs": 648,
+            "rebuilt": true,
+            "writesWaited": false,
+            "insertMs": 1,
+            "error": null
+        },
+        {
+            "id": "make-not-null",
+            "alter": "MODIFY c VARCHAR(100) NOT NULL",
+            "algorithm": "INPLACE",
+            "lock": "NONE",
+            "refused": {
+                "INSTANT": "ALGORITHM=INSTANT is not supported for this operation. Try ALGORITHM=COPY/INPLACE."
+            },
+            "defaultMs": 618,
+            "rebuilt": true,
+            "writesWaited": false,
+            "insertMs": 2,
+            "error": null
+        },
+        {
+            "id": "set-default",
+            "alter": "ALTER COLUMN e SET DEFAULT 1",
+            "algorithm": "INSTANT",
+            "lock": "DEFAULT",
+            "refused": {
+                "LOCK=NONE": "Incorrect usage of ALGORITHM=INSTANT and LOCK=NONE/SHARED/EXCLUSIVE",
+                "LOCK=SHARED": "Incorrect usage of ALGORITHM=INSTANT and LOCK=NONE/SHARED/EXCLUSIVE",
+                "LOCK=EXCLUSIVE": "Incorrect usage of ALGORITHM=INSTANT and LOCK=NONE/SHARED/EXCLUSIVE"
+            },
+            "defaultMs": 2,
+            "rebuilt": false,
+            "writesWaited": null,
+            "insertMs": 1,
+            "error": null
+        },
+        {
+            "id": "drop-default",
+            "alter": "ALTER COLUMN e DROP DEFAULT",
+            "algorithm": "INSTANT",
+            "lock": "DEFAULT",
+            "refused": {
+                "LOCK=NONE": "Incorrect usage of ALGORITHM=INSTANT and LOCK=NONE/SHARED/EXCLUSIVE",
+                "LOCK=SHARED": "Incorrect usage of ALGORITHM=INSTANT and LOCK=NONE/SHARED/EXCLUSIVE",
+                "LOCK=EXCLUSIVE": "Incorrect usage of ALGORITHM=INSTANT and LOCK=NONE/SHARED/EXCLUSIVE"
+            },
+            "defaultMs": 2,
+            "rebuilt": false,
+            "writesWaited": null,
+            "insertMs": 1,
+            "error": null
+        },
+        {
+            "id": "column-comment",
+            "alter": "MODIFY c VARCHAR(100) NULL COMMENT 'city'",
+            "algorithm": "INSTANT",
+            "lock": "DEFAULT",
+            "refused": {
+                "LOCK=NONE": "Incorrect usage of ALGORITHM=INSTANT and LOCK=NONE/SHARED/EXCLUSIVE",
+                "LOCK=SHARED": "Incorrect usage of ALGORITHM=INSTANT and LOCK=NONE/SHARED/EXCLUSIVE",
+                "LOCK=EXCLUSIVE": "Incorrect usage of ALGORITHM=INSTANT and LOCK=NONE/SHARED/EXCLUSIVE"
+            },
+            "defaultMs": 2,
+            "rebuilt": false,
+            "writesWaited": null,
+            "insertMs": 1,
+            "error": null
+        },
+        {
+            "id": "reorder-column",
+            "alter": "MODIFY h VARCHAR(20) NULL AFTER id",
+            "algorithm": "INPLACE",
+            "lock": "NONE",
+            "refused": {
+                "INSTANT": "ALGORITHM=INSTANT is not supported for this operation. Try ALGORITHM=COPY/INPLACE."
+            },
+            "defaultMs": 643,
+            "rebuilt": true,
+            "writesWaited": false,
+            "insertMs": 0,
+            "error": null
+        },
+        {
+            "id": "column-charset",
+            "alter": "MODIFY h VARCHAR(20) CHARACTER SET latin1 NULL",
+            "algorithm": "COPY",
+            "lock": "SHARED",
+            "refused": {
+                "INSTANT": "ALGORITHM=INSTANT is not supported. Reason: Need to rebuild the table to change column type. Try ALGORITHM=COPY/INPLACE.",
+                "INPLACE": "ALGORITHM=INPLACE is not supported. Reason: Cannot change column type INPLACE. Try ALGORITHM=COPY.",
+                "LOCK=NONE": "LOCK=NONE is not supported. Reason: COPY algorithm requires a lock. Try LOCK=SHARED."
+            },
+            "defaultMs": 1370,
+            "rebuilt": true,
+            "writesWaited": true,
+            "insertMs": 1320,
+            "error": null
+        },
+        {
+            "id": "convert-charset",
+            "alter": "CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_bin",
+            "algorithm": "COPY",
+            "lock": "SHARED",
+            "refused": {
+                "INSTANT": "ALGORITHM=INSTANT is not supported. Reason: Need to rebuild the table to change column type. Try ALGORITHM=COPY/INPLACE.",
+                "INPLACE": "ALGORITHM=INPLACE is not supported. Reason: Cannot change column type INPLACE. Try ALGORITHM=COPY.",
+                "LOCK=NONE": "LOCK=NONE is not supported. Reason: COPY algorithm requires a lock. Try LOCK=SHARED."
+            },
+            "defaultMs": 1149,
+            "rebuilt": true,
+            "writesWaited": true,
+            "insertMs": 1099,
+            "error": null
+        },
+        {
+            "id": "add-index",
+            "alter": "ADD INDEX idx_c (c)",
+            "algorithm": "INPLACE",
+            "lock": "NONE",
+            "refused": {
+                "INSTANT": "ALGORITHM=INSTANT is not supported for this operation. Try ALGORITHM=COPY/INPLACE."
+            },
+            "defaultMs": 253,
+            "rebuilt": false,
+            "writesWaited": false,
+            "insertMs": 1,
+            "error": null
+        },
+        {
+            "id": "add-unique",
+            "alter": "ADD UNIQUE INDEX uq_h (h)",
+            "algorithm": "INPLACE",
+            "lock": "NONE",
+            "refused": {
+                "INSTANT": "ALGORITHM=INSTANT is not supported for this operation. Try ALGORITHM=COPY/INPLACE."
+            },
+            "defaultMs": 179,
+            "rebuilt": false,
+            "writesWaited": null,
+            "insertMs": 1,
+            "error": null
+        },
+        {
+            "id": "add-fulltext",
+            "alter": "ADD FULLTEXT INDEX ft_d (d)",
+            "algorithm": "INPLACE",
+            "lock": "SHARED",
+            "refused": {
+                "INSTANT": "ALGORITHM=INSTANT is not supported. Reason: Fulltext index creation requires a lock. Try ALGORITHM=COPY/INPLACE.",
+                "LOCK=NONE": "LOCK=NONE is not supported. Reason: Fulltext index creation requires a lock. Try LOCK=SHARED."
+            },
+            "defaultMs": 4280,
+            "rebuilt": true,
+            "writesWaited": true,
+            "insertMs": 4230,
+            "error": null
+        },
+        {
+            "id": "drop-index",
+            "alter": "DROP INDEX idx_b",
+            "algorithm": "INPLACE",
+            "lock": "NONE",
+            "refused": {
+                "INSTANT": "ALGORITHM=INSTANT is not supported for this operation. Try ALGORITHM=COPY/INPLACE."
+            },
+            "defaultMs": 2,
+            "rebuilt": false,
+            "writesWaited": null,
+            "insertMs": 0,
+            "error": null
+        },
+        {
+            "id": "rename-index",
+            "alter": "RENAME INDEX idx_b TO idx_b2",
+            "algorithm": "INPLACE",
+            "lock": "NONE",
+            "refused": {
+                "INSTANT": "ALGORITHM=INSTANT is not supported for this operation. Try ALGORITHM=COPY/INPLACE."
+            },
+            "defaultMs": 4,
+            "rebuilt": false,
+            "writesWaited": null,
+            "insertMs": 1,
+            "error": null
+        },
+        {
+            "id": "change-primary-key",
+            "alter": "DROP PRIMARY KEY, ADD PRIMARY KEY (id, a)",
+            "algorithm": "INPLACE",
+            "lock": "NONE",
+            "refused": {
+                "INSTANT": "ALGORITHM=INSTANT is not supported for this operation. Try ALGORITHM=COPY/INPLACE."
+            },
+            "defaultMs": 643,
+            "rebuilt": true,
+            "writesWaited": false,
+            "insertMs": 1,
+            "error": null
+        },
+        {
+            "id": "add-foreign-key",
+            "alter": "ADD CONSTRAINT fk_g FOREIGN KEY (g) REFERENCES parent (id)",
+            "algorithm": "COPY",
+            "lock": "SHARED",
+            "refused": {
+                "INSTANT": "ALGORITHM=INSTANT is not supported. Reason: Adding foreign keys needs foreign_key_checks=OFF. Try ALGORITHM=COPY/INPLACE.",
+                "INPLACE": "ALGORITHM=INPLACE is not supported. Reason: Adding foreign keys needs foreign_key_checks=OFF. Try ALGORITHM=COPY.",
+                "LOCK=NONE": "LOCK=NONE is not supported. Reason: COPY algorithm requires a lock. Try LOCK=SHARED."
+            },
+            "defaultMs": 1844,
+            "rebuilt": true,
+            "writesWaited": true,
+            "insertMs": 1793,
+            "error": null
+        },
+        {
+            "id": "add-foreign-key-unchecked",
+            "alter": "ADD CONSTRAINT fk_g FOREIGN KEY (g) REFERENCES parent (id)",
+            "algorithm": "INPLACE",
+            "lock": "NONE",
+            "refused": {
+                "INSTANT": "ALGORITHM=INSTANT is not supported for this operation. Try ALGORITHM=COPY/INPLACE."
+            },
+            "defaultMs": 131,
+            "rebuilt": false,
+            "writesWaited": null,
+            "insertMs": 0,
+            "error": null
+        },
+        {
+            "id": "drop-foreign-key",
+            "alter": "DROP FOREIGN KEY fk_g",
+            "algorithm": "INPLACE",
+            "lock": "NONE",
+            "refused": {
+                "INSTANT": "ALGORITHM=INSTANT is not supported for this operation. Try ALGORITHM=COPY/INPLACE."
+            },
+            "defaultMs": 2,
+            "rebuilt": false,
+            "writesWaited": null,
+            "insertMs": 0,
+            "error": null
+        },
+        {
+            "id": "add-check",
+            "alter": "ADD CONSTRAINT chk_a CHECK (a >= 0)",
+            "algorithm": "COPY",
+            "lock": "SHARED",
+            "refused": {
+                "INSTANT": "ALGORITHM=INSTANT is not supported for this operation. Try ALGORITHM=COPY.",
+                "INPLACE": "ALGORITHM=INPLACE is not supported for this operation. Try ALGORITHM=COPY.",
+                "LOCK=NONE": "LOCK=NONE is not supported. Reason: COPY algorithm requires a lock. Try LOCK=SHARED."
+            },
+            "defaultMs": 1294,
+            "rebuilt": true,
+            "writesWaited": true,
+            "insertMs": 1243,
+            "error": null
+        },
+        {
+            "id": "table-comment",
+            "alter": "COMMENT = 'probe'",
+            "algorithm": "INPLACE",
+            "lock": "NONE",
+            "refused": {
+                "INSTANT": "ALGORITHM=INSTANT is not supported for this operation. Try ALGORITHM=COPY/INPLACE."
+            },
+            "defaultMs": 2,
+            "rebuilt": false,
+            "writesWaited": null,
+            "insertMs": 0,
+            "error": null
+        },
+        {
+            "id": "auto-increment",
+            "alter": "AUTO_INCREMENT = 1000000",
+            "algorithm": "INPLACE",
+            "lock": "NONE",
+            "refused": {
+                "INSTANT": "ALGORITHM=INSTANT is not supported for this operation. Try ALGORITHM=COPY/INPLACE."
+            },
+            "defaultMs": 1,
+            "rebuilt": false,
+            "writesWaited": null,
+            "insertMs": 0,
+            "error": null
+        },
+        {
+            "id": "force-rebuild",
+            "alter": "FORCE",
+            "algorithm": "INPLACE",
+            "lock": "NONE",
+            "refused": {
+                "INSTANT": "ALGORITHM=INSTANT is not supported for this operation. Try ALGORITHM=COPY/INPLACE."
+            },
+            "defaultMs": 633,
+            "rebuilt": true,
+            "writesWaited": false,
+            "insertMs": 1,
+            "error": null
+        },
+        {
+            "id": "row-format",
+            "alter": "ROW_FORMAT = COMPACT",
+            "algorithm": "INPLACE",
+            "lock": "NONE",
+            "refused": {
+                "INSTANT": "ALGORITHM=INSTANT is not supported for this operation. Try ALGORITHM=COPY/INPLACE."
+            },
+            "defaultMs": 618,
+            "rebuilt": true,
+            "writesWaited": false,
+            "insertMs": 2,
+            "error": null
+        },
+        {
+            "id": "rename-table",
+            "alter": "RENAME TO t_renamed",
+            "algorithm": "INSTANT",
+            "lock": "DEFAULT",
+            "refused": {
+                "LOCK=NONE": "Incorrect usage of ALGORITHM=INSTANT and LOCK=NONE/SHARED/EXCLUSIVE",
+                "LOCK=SHARED": "Incorrect usage of ALGORITHM=INSTANT and LOCK=NONE/SHARED/EXCLUSIVE",
+                "LOCK=EXCLUSIVE": "Incorrect usage of ALGORITHM=INSTANT and LOCK=NONE/SHARED/EXCLUSIVE"
+            },
+            "defaultMs": 1,
+            "rebuilt": null,
+            "writesWaited": null,
+            "insertMs": 15,
+            "error": null
+        }
+    ]
+}
