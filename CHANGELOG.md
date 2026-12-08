@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 – 2026-12-08
 
 - Safe copies of production data for MariaDB, also from MySQL 8 dumps: an anonymized import goes through a hidden
   working database, so personal data is replaced before the tables reach the target, and the result can be saved as a
