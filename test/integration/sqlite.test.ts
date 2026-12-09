@@ -224,6 +224,49 @@ describe('SQLite browsing', () => {
         })
         expect(search.find((hit) => hit.table === 'customers')?.rows.length).toBeGreaterThan(0)
     })
+
+    it('filters by several values and ranges and counts the values of a column', async () => {
+        const count = async (filters: unknown[]) => ((await post(`${base}/tables/orders/count`, {
+            filters,
+        })).json() as {
+            count: number
+        }).count
+        const expected = (where: string) => Number(sql<{
+            total: number
+        }>(`SELECT count(*) AS total FROM orders WHERE ${where}`)[0].total)
+        const values = (await post(`${base}/tables/orders/values`, {
+            column: 'status',
+            filters: [{
+                column: 'status',
+                operator: 'notIn',
+                value: ['cancelled'],
+            }],
+        })).json() as {
+            values: Array<{
+                value: string
+                count: number
+            }>
+        }
+
+        expect(await count([{
+            column: 'status',
+            operator: 'in',
+            value: ['paid', 'shipped'],
+        }])).toBe(expected("status IN ('paid', 'shipped')"))
+        expect(await count([{
+            column: 'created_at',
+            operator: 'between',
+            value: ['2024-02-10', '2024-02-20 23:59:59.999999'],
+        }])).toBe(expected("created_at BETWEEN '2024-02-10' AND '2024-02-20 23:59:59.999999'"))
+        expect(values.values).toEqual(sql<{
+            status: string
+            total: number
+        }>(`SELECT status, count(*) AS total FROM orders WHERE status NOT IN ('cancelled')
+            GROUP BY status ORDER BY total DESC, status`).map((row) => ({
+            value: row.status,
+            count: row.total,
+        })))
+    })
 })
 
 describe('SQLite editing', () => {

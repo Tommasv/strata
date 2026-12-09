@@ -1,5 +1,15 @@
 import { InvalidRequestError } from '../errors.js'
-import type { Filter, Reference, Row, RowsPage, RowsRequest, TableStructure, TableSummary } from '../types.js'
+import { countsFrom, knownColumn, listValue, rangeValue, valueCountLimit } from '../filterValues.js'
+import type {
+    Filter,
+    Reference,
+    Row,
+    RowsPage,
+    RowsRequest,
+    TableStructure,
+    TableSummary,
+    ValueCounts,
+} from '../types.js'
 import { dataTypes, normalizeRow, readOnly, select, type PgClient } from './client.js'
 import { resolveTable } from './introspect.js'
 import { defaultSchema, formatSql, Placeholders, qualify, quote, type TableName } from './sql.js'
@@ -60,14 +70,15 @@ export const buildWhere = (filters: Filter[], columns: Set<string>, placeholders
             case 'notNull':
                 parts.push(`${column} IS NOT NULL`)
                 break
-            case 'in': {
-                const list = Array.isArray(filter.value) ? filter.value : singleValue(filter).split(',')
-
-                if (list.length === 0) {
-                    throw new InvalidRequestError(`Filter on ${filter.column} needs at least one value`)
-                }
-
-                parts.push(`${column} = ANY(${placeholders.add(list.map((item) => item.trim()))})`)
+            case 'in':
+                parts.push(`${column} = ANY(${placeholders.add(listValue(filter))})`)
+                break
+            case 'notIn':
+                parts.push(`${column} <> ALL(${placeholders.add(listValue(filter))})`)
+                break
+            case 'between': {
+                const [from, to] = rangeValue(filter)
+                parts.push(`${column} BETWEEN ${placeholders.add(from)} AND ${placeholders.add(to)}`)
                 break
             }
 
@@ -160,6 +171,30 @@ export const countRows = async (
     }>(connection, sql, placeholders.values))
 
     return Number(rows[0].total)
+}
+
+export const valueCounts = async (
+    client: PgClient,
+    database: string,
+    structure: TableStructure,
+    column: string,
+    filters: Filter[],
+    timeoutSeconds: number,
+): Promise<ValueCounts> => {
+    const placeholders = new Placeholders()
+    const columns = new Set(structure.columns.map((item) => item.name))
+    const name = quote(knownColumn(column, columns))
+    const where = buildWhere(filters, columns, placeholders)
+    const sql = `SELECT ${name} AS value, count(*) AS total FROM ${qualify(tableNameOf(structure.table))}`
+        + (where === '' ? '' : ` WHERE ${where}`)
+        + ` GROUP BY ${name} ORDER BY total DESC, ${name} LIMIT ${valueCountLimit + 1}`
+    const rows = await readOnly(client, database, timeoutSeconds, (connection) => select<Record<string, unknown>>(
+        connection,
+        sql,
+        placeholders.values,
+    ))
+
+    return countsFrom(rows.map(normalizeRow))
 }
 
 export const referencingRows = async (

@@ -276,6 +276,63 @@ describe('PostgreSQL browsing', () => {
         expect(empty.count).toBe(1666)
     })
 
+    it('filters by several values and ranges and counts the values of a column', async () => {
+        const count = async (filters: unknown[]) => ((await post(`${base}/tables/orders/count`, {
+            filters,
+        })).json() as {
+            count: number
+        }).count
+        const expected = async (where: string) => (await pgQuery<{
+            total: number
+        }>(`SELECT count(*)::int AS total FROM orders WHERE ${where}`, [], database))[0].total
+        const values = (await post(`${base}/tables/orders/values`, {
+            column: 'status',
+            filters: [
+                {
+                    column: 'total',
+                    operator: 'between',
+                    value: ['100', '500'],
+                },
+            ],
+        })).json() as {
+            values: Array<{
+                value: string
+                count: number
+            }>
+        }
+        const grouped = await pgQuery<{
+            status: string
+            total: number
+        }>(`SELECT status, count(*)::int AS total FROM orders WHERE total BETWEEN 100 AND 500
+            GROUP BY status ORDER BY total DESC, status`, [], database)
+
+        expect(await count([
+            {
+                column: 'status',
+                operator: 'in',
+                value: ['paid', 'shipped'],
+            },
+        ])).toBe(await expected("status IN ('paid', 'shipped')"))
+        expect(await count([
+            {
+                column: 'status',
+                operator: 'notIn',
+                value: ['paid'],
+            },
+        ])).toBe(await expected("status <> 'paid'"))
+        expect(await count([
+            {
+                column: 'created_at',
+                operator: 'between',
+                value: ['2024-02-10', '2024-02-20 23:59:59.999999'],
+            },
+        ])).toBe(await expected("created_at BETWEEN '2024-02-10' AND '2024-02-20 23:59:59.999999'"))
+        expect(values.values).toEqual(grouped.map((row) => ({
+            value: row.status,
+            count: row.total,
+        })))
+    })
+
     it('rejects unknown columns and reports invalid values as a bad request', async () => {
         const unknown = await post(`${base}/tables/orders/rows`, {
             filters: [

@@ -139,6 +139,7 @@ export default tseslint.config(
                 KeyboardEvent: 'readonly',
                 DragEvent: 'readonly',
                 MouseEvent: 'readonly',
+                TouchEvent: 'readonly',
                 ResizeObserver: 'readonly',
                 crypto: 'readonly',
                 XMLHttpRequest: 'readonly',

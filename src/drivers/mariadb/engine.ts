@@ -9,7 +9,7 @@ import { listObjects, mariadbObjectKinds, runObjectPlan } from './objects.js'
 import { newSalt, type AnonymizeResult } from '../anonymize.js'
 import { applyRules, sampleColumns } from './anonymize.js'
 import { importAnonymized } from './anonymizedImport.js'
-import { countRows, readRows, referencingRows } from './browse.js'
+import { countRows, readRows, referencingRows, valueCounts } from './browse.js'
 import { createClient, select, useDatabase, withConnection, type Client } from './client.js'
 import { duplicateDatabase, renameDatabase, retargetSnapshots } from './copy.js'
 import { createDatabase, listCollations } from './databases.js'
@@ -163,6 +163,8 @@ export const createMariadbEngine = (config: ConnectionConfig): MariadbEngine => 
         readRows: (database, structure, request, timeout) => readRows(client, database, structure, request, timeout),
         countRows: (database, structure, filters, timeout) => countRows(client, database, structure, filters,
             timeout),
+        valueCounts: (database, structure, column, filters, timeout) => valueCounts(client, database, structure,
+            column, filters, timeout),
         referencingRows: (database, structure, row, timeout) => referencingRows(client, database, structure, row,
             timeout),
         previewMutation: (database, structure, mutation) => previewMutation(database, structure, mutation),

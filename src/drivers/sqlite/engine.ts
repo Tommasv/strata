@@ -4,7 +4,7 @@ import type { ConnectionConfig } from '../../config.js'
 import type { Engine, StateSummary } from '../engine.js'
 import { InvalidRequestError } from '../errors.js'
 import type { ServerOverview, ServerVariable } from '../types.js'
-import { countRows, readRows, referencingRows, searchDatabase } from './browse.js'
+import { countRows, readRows, referencingRows, searchDatabase, valueCounts } from './browse.js'
 import { createSqliteClient, fileSize, type SqliteClient } from './client.js'
 import { diffRows, diffSchemas } from './diff.js'
 import { advise } from './explain.js'
@@ -144,6 +144,8 @@ export const createSqliteEngine = (config: ConnectionConfig, dataDir: string): S
         relations: async (database) => relations(client, database),
         readRows: async (database, structure, request) => readRows(client, database, structure, request),
         countRows: async (database, structure, filters) => countRows(client, database, structure, filters),
+        valueCounts: async (database, structure, column, filters) => valueCounts(client, database, structure, column,
+            filters),
         referencingRows: async (database, structure, row) => referencingRows(client, database, structure, row),
         previewMutation: (_database, structure, mutation) => previewMutation(structure, mutation),
         applyMutation: async (database, structure, mutation) => applyMutation(client, database, structure, mutation),

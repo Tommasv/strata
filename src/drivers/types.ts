@@ -82,6 +82,8 @@ export type FilterOperator =
     | 'null'
     | 'notNull'
     | 'in'
+    | 'notIn'
+    | 'between'
 
 export type Filter = {
     column: string
@@ -105,6 +107,14 @@ export type CellValue = string | number | boolean | null | {
 }
 
 export type Row = Record<string, CellValue>
+
+export type ValueCounts = {
+    values: Array<{
+        value: CellValue
+        count: number
+    }>
+    more: boolean
+}
 
 export type RowsPage = {
     columns: string[]

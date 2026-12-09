@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Friendlier filters in the table view: every filter is a chip above the table that opens for editing and has its own
+  remove button, with undo. Filters come from a right-click on a cell (equals, excludes, more or less, same day,
+  NULL, copy as a WHERE condition), from the column menu (right-click or the arrow in the header, with sorting and
+  hiding), from an optional filter row under the header (`>=100`, `10..50`, `!=x`, `^prefix`, `null`) or from
+  + Filter. The column menu fits the type: enum and boolean values with their counts, date presets and ranges,
+  number ranges, and foreign keys searched by the name of the referenced row. WHERE shows the filters as SQL and
+  opens them in the query editor. New filter operators `notIn` and `between`, and a value count endpoint.
 - The compose file of the repository starts the published image, so the quick start no longer builds Strata from the
   source (`STRATA_VERSION=dev docker compose up --build` still does).
 - The `strata` command says how to add a connection when Strata has none yet, instead of an empty list of

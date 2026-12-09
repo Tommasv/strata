@@ -17,6 +17,7 @@ import type {
     Compression,
     DatabaseSummary,
     Filter,
+    ValueCounts,
     LiveWatcher,
     SlowLogWatcher,
     ImportProgress,
@@ -168,6 +169,8 @@ export type Engine = {
     => Promise<RowsPage>
     countRows: (database: string, structure: TableStructure, filters: Filter[], timeoutSeconds: number)
     => Promise<number>
+    valueCounts: (database: string, structure: TableStructure, column: string, filters: Filter[],
+        timeoutSeconds: number) => Promise<ValueCounts>
     referencingRows: (database: string, structure: TableStructure, row: Row, timeoutSeconds: number)
     => Promise<Reference[]>
     previewMutation: (database: string, structure: TableStructure, mutation: Mutation) => string

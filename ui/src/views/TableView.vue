@@ -5,6 +5,7 @@ import {
     ChevronDown,
     Check,
     ClipboardCopy,
+    Code2,
     Copy,
     CircleAlert,
     Columns3,
@@ -19,6 +20,7 @@ import {
     Pencil,
     PenLine,
     Plus,
+    Rows3,
     Table2,
     Trash2,
     Undo2,
@@ -30,6 +32,7 @@ import {
     base,
     get,
     post,
+    setDraft,
     waitForOperation,
     type CellValue,
     type Column,
@@ -46,7 +49,10 @@ import { placeColumn } from '../columnOrder'
 import { columnSpecOf, movable } from '../columnSpec'
 import CellValueView from '../components/CellValue.vue'
 import DatePicker from '../components/DatePicker.vue'
+import CellFilterMenu from '../components/CellFilterMenu.vue'
+import ColumnFilterPanel from '../components/ColumnFilterPanel.vue'
 import ColumnsMenu from '../components/ColumnsMenu.vue'
+import FloatingPanel, { type Anchor } from '../components/FloatingPanel.vue'
 import DangerDialog from '../components/DangerDialog.vue'
 import GenerateDialog from '../components/GenerateDialog.vue'
 import RelationGraph from '../components/RelationGraph.vue'
@@ -63,6 +69,20 @@ import {
     type FileDraft,
     type Suggestion,
 } from '../fieldKind'
+import {
+    cellFilterValue,
+    conditionSql,
+    describeFilter,
+    filterKindOf,
+    filterText,
+    operatorLabels,
+    parseFilterText,
+    quoteName,
+    resolvePresets,
+    whereSql,
+    type FilterKind,
+} from '../filters'
+import { foreignLabels } from '../foreignLabels'
 import { bytes, cell, count } from '../format'
 import { formatRows, type CopyFormat } from '../rowCopy'
 import { engineOf, featuresOf } from '../state'
@@ -78,53 +98,6 @@ type Reference = {
     limited: boolean
     inferred: boolean
 }
-
-const operators = [
-    {
-        value: 'eq',
-        label: '=',
-    },
-    {
-        value: 'neq',
-        label: '≠',
-    },
-    {
-        value: 'contains',
-        label: 'contains',
-    },
-    {
-        value: 'startsWith',
-        label: 'starts with',
-    },
-    {
-        value: 'gt',
-        label: '>',
-    },
-    {
-        value: 'gte',
-        label: '≥',
-    },
-    {
-        value: 'lt',
-        label: '<',
-    },
-    {
-        value: 'lte',
-        label: '≤',
-    },
-    {
-        value: 'in',
-        label: 'in (a,b,c)',
-    },
-    {
-        value: 'null',
-        label: 'is NULL',
-    },
-    {
-        value: 'notNull',
-        label: 'is not NULL',
-    },
-]
 
 const route = useRoute()
 const router = useRouter()
@@ -500,6 +473,17 @@ const onGridKey = async (event: KeyboardEvent) => {
         return
     }
 
+    if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+        event.preventDefault()
+        const target = grid.value?.querySelector<HTMLElement>('td.cursor')
+
+        if (target !== null && target !== undefined) {
+            openCellMenu(current.index, current.column, anchorOf(target))
+        }
+
+        return
+    }
+
     if (event.key === 'Enter' || event.key === 'F2') {
         event.preventDefault()
 
@@ -734,27 +718,425 @@ const sortBy = async (column: string) => {
     await reset()
 }
 
-const addFilter = () => filters.value.push({
-    column: structure.value?.columns[0]?.name ?? '',
-    operator: 'eq',
-    value: '',
+type Popup = {
+    kind: 'column'
+    column: string
+    anchor: Anchor
+    draft: Filter | null
+} | {
+    kind: 'cell'
+    index: number
+    column: string
+    anchor: Anchor
+} | {
+    kind: 'picker'
+    anchor: Anchor
+}
+
+const readFlag = (key: string): boolean => {
+    try {
+        return window.localStorage.getItem(key) === '1'
+    } catch {
+        return false
+    }
+}
+
+const filterRowKey = 'strata:filter-row'
+const filterRow = ref(readFlag(filterRowKey))
+const whereOpen = ref(false)
+const whereDraft = ref('')
+const filterLabels = ref<Record<string, Record<string, string>>>({})
+const popup = ref<Popup | null>(null)
+const popupSerial = ref(0)
+const pickerTerm = ref('')
+const rowDrafts = ref<Record<string, string>>({})
+
+const kindOf = (column: string): FilterKind => {
+    const definition = columnDefinition(column)
+
+    return definition === null ? 'other' : filterKindOf(definition, foreignKeyByColumn.value.has(column))
+}
+
+const columnFilter = (column: string): Filter | null => filters.value.find((filter) => filter.column === column)
+    ?? null
+
+const chips = computed(() => filters.value.map((filter, index) => ({
+    index,
+    filter,
+    ...describeFilter(filter, filterLabels.value[filter.column]),
+})))
+
+const generatedWhere = computed(() => whereSql(filters.value, engine.value))
+
+const pickerColumns = computed(() => (structure.value?.columns ?? [])
+    .filter((column) => column.name.toLowerCase().includes(pickerTerm.value.trim().toLowerCase())))
+
+const anchorOf = (element: HTMLElement): Anchor => {
+    const rect = element.getBoundingClientRect()
+
+    return {
+        left: rect.left,
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom,
+    }
+}
+
+const pointAnchor = (x: number, y: number): Anchor => ({
+    left: x,
+    top: y,
+    right: x,
+    bottom: y,
 })
 
-const applyFilters = async () => {
-    const serialized = JSON.stringify(filters.value)
+const commitFilters = async (next: Filter[], message: string | null) => {
+    const previous = filters.value
+    const serialized = JSON.stringify(next)
 
-    if (route.query.filters === serialized) {
-        await reset()
-
+    if (serialized === JSON.stringify(previous)) {
         return
     }
 
     await router.replace({
-        query: {
-            filters: serialized,
+        query: next.length === 0
+            ? {}
+            : {
+                filters: serialized,
+            },
+    })
+
+    if (message !== null) {
+        showToast({
+            tone: 'success',
+            message,
+            sql: null,
+            undo: () => commitFilters(previous, null),
+        })
+    }
+}
+
+const setColumnFilter = async (column: string, filter: Filter | null, labels: Record<string, string> = {}) => {
+    popup.value = null
+    filterLabels.value = {
+        ...filterLabels.value,
+        [column]: {
+            ...filterLabels.value[column],
+            ...labels,
+        },
+    }
+    const next = filters.value.filter((item) => item.column !== column)
+    const removed = next.length < filters.value.length
+
+    if (filter === null && ! removed) {
+        return
+    }
+
+    await commitFilters(filter === null ? next : [...next, filter],
+        filter === null ? `Filter on ${column} removed` : `Filtered by ${column}`)
+}
+
+const removeFilter = async (index: number) => {
+    const filter = filters.value[index]
+    await commitFilters(filters.value.filter((_, position) => position !== index),
+        `Filter on ${filter.column} removed`)
+}
+
+const clearFilters = async () => {
+    whereOpen.value = false
+    await commitFilters([], 'All filters cleared')
+}
+
+const openPopup = (next: Popup) => {
+    popupSerial.value++
+    popup.value = next
+}
+
+const openColumnPanel = (column: string, element: HTMLElement, draft: Filter | null = null) => {
+    if (popup.value?.kind === 'column' && popup.value.column === column && draft === null) {
+        popup.value = null
+
+        return
+    }
+
+    openPopup({
+        kind: 'column',
+        column,
+        anchor: anchorOf(element),
+        draft,
+    })
+}
+
+const openCellMenu = (index: number, column: string, anchor: Anchor) => {
+    if (editingCell.value !== null) {
+        return
+    }
+
+    placeCursor(index, column)
+    openPopup({
+        kind: 'cell',
+        index,
+        column,
+        anchor,
+    })
+}
+
+const openPicker = (element: HTMLElement) => {
+    pickerTerm.value = ''
+    openPopup({
+        kind: 'picker',
+        anchor: anchorOf(element),
+    })
+}
+
+const pickColumn = (column: string) => {
+    if (popup.value?.kind === 'picker') {
+        openPopup({
+            kind: 'column',
+            column,
+            anchor: popup.value.anchor,
+            draft: null,
+        })
+    }
+}
+
+let pressTimer: ReturnType<typeof setTimeout> | null = null
+
+const startPress = (index: number, column: string, event: TouchEvent) => {
+    const touch = event.touches[0]
+    cancelPress()
+    pressTimer = setTimeout(() => openCellMenu(index, column, pointAnchor(touch.clientX, touch.clientY)), 500)
+}
+
+const cancelPress = () => {
+    if (pressTimer !== null) {
+        clearTimeout(pressTimer)
+        pressTimer = null
+    }
+}
+
+const sortColumn = async (column: string, order: 'asc' | 'desc') => {
+    popup.value = null
+    sort.value = column
+    direction.value = order
+    await reset()
+}
+
+const hideColumn = (column: string) => {
+    popup.value = null
+    layout.toggle(column)
+}
+
+const popupCell = computed(() => {
+    const current = popup.value
+
+    if (current?.kind !== 'cell' || page.value === null) {
+        return null
+    }
+
+    const definition = columnDefinition(current.column)
+    const value = page.value.rows[current.index]?.[current.column] ?? null
+    const key = cellFilterValue(value)
+
+    return {
+        ...current,
+        value,
+        kind: kindOf(current.column),
+        nullable: definition?.nullable ?? false,
+        withTime: /time/i.test(definition?.dataType ?? ''),
+        label: key === null ? null : filterLabels.value[current.column]?.[key] ?? null,
+    }
+})
+
+const copyCellValue = async () => {
+    const current = popupCell.value
+    popup.value = null
+
+    if (current !== null) {
+        const value = current.value
+        await copyText(value === null ? '' : typeof value === 'object' ? `0x${value.hex}` : String(value),
+            `Copied ${current.column}`)
+    }
+}
+
+const copyCellCondition = async () => {
+    const current = popupCell.value
+    popup.value = null
+
+    if (current !== null) {
+        const value = cellFilterValue(current.value)
+        await copyText(conditionSql(value === null
+            ? {
+                column: current.column,
+                operator: 'null',
+            }
+            : {
+                column: current.column,
+                operator: 'eq',
+                value,
+            }, engine.value), 'Copied the condition')
+    }
+}
+
+const followCell = () => {
+    const current = popupCell.value
+    popup.value = null
+
+    if (current !== null) {
+        followColumn(current.column, current.value)
+    }
+}
+
+const editPopupCell = async () => {
+    const current = popupCell.value
+    popup.value = null
+
+    if (current !== null) {
+        await editCell(current.index, current.column)
+    }
+}
+
+const filterContaining = (value: string) => {
+    const current = popupCell.value
+
+    if (current === null) {
+        return
+    }
+
+    const header = [...grid.value?.querySelectorAll<HTMLElement>('th[data-column]') ?? []]
+        .find((item) => item.dataset.column === current.column)
+    openPopup({
+        kind: 'column',
+        column: current.column,
+        anchor: header === undefined ? current.anchor : anchorOf(header),
+        draft: {
+            column: current.column,
+            operator: 'contains',
+            value,
         },
     })
 }
+
+const openHeaderMenu = (column: string, event: MouseEvent) => {
+    const header = (event.currentTarget as HTMLElement).closest('th')
+
+    if (header !== null) {
+        openColumnPanel(column, header)
+    }
+}
+
+const onCellContext = (index: number, column: string, event: MouseEvent) =>
+    openCellMenu(index, column, pointAnchor(event.clientX, event.clientY))
+
+const rowPlaceholder = (column: string): string => kindOf(column) === 'number' ? '>100, 10..50' : 'contains…'
+
+const setRowDraft = (column: string, event: Event) => {
+    rowDrafts.value = {
+        ...rowDrafts.value,
+        [column]: (event.target as HTMLInputElement).value,
+    }
+}
+
+const rowButtonText = (column: string): string => {
+    const chip = chips.value.find((item) => item.filter.column === column)
+
+    if (chip === undefined) {
+        return 'Any'
+    }
+
+    return chip.value === '' ? chip.operator : chip.value
+}
+
+const rowValue = (column: string): string => {
+    const filter = columnFilter(column)
+
+    return rowDrafts.value[column] ?? (filter === null ? '' : filterText(filter))
+}
+
+const rowHint = (column: string): string | null => {
+    const draft = rowDrafts.value[column]
+
+    if (draft === undefined) {
+        return null
+    }
+
+    const parsed = parseFilterText(column, draft, kindOf(column))
+
+    return parsed === null ? null : operatorLabels[parsed.operator]
+}
+
+const commitRow = async (column: string) => {
+    const draft = rowDrafts.value[column]
+
+    if (draft === undefined) {
+        return
+    }
+
+    rowDrafts.value = Object.fromEntries(Object.entries(rowDrafts.value).filter(([name]) => name !== column))
+    await setColumnFilter(column, parseFilterText(column, draft, kindOf(column)))
+}
+
+const toggleFilterRow = () => {
+    filterRow.value = ! filterRow.value
+
+    try {
+        window.localStorage.setItem(filterRowKey, filterRow.value ? '1' : '0')
+    } catch {
+        return
+    }
+}
+
+const toggleWhere = () => {
+    whereOpen.value = ! whereOpen.value
+    whereDraft.value = generatedWhere.value
+}
+
+const tableSql = (): string => {
+    const summary = structure.value?.table
+
+    if (summary !== undefined && summary.schema !== null && summary.name.startsWith(`${summary.schema}.`)) {
+        return `${quoteName(summary.schema, engine.value)}.${quoteName(summary.name.slice(summary.schema.length + 1),
+            engine.value)}`
+    }
+
+    return quoteName(table, engine.value)
+}
+
+const openWhereInQuery = async () => {
+    const condition = whereDraft.value.trim()
+    setDraft(connection, database, `SELECT *\nFROM ${tableSql()}${condition === '' ? '' : `\nWHERE ${condition}`};`)
+    await router.push(`/c/${connection}/db/${database}/query`)
+}
+
+const loadFilterLabels = async () => {
+    await Promise.all(filters.value.map(async (filter) => {
+        const key = foreignKeyByColumn.value.get(filter.column)
+
+        if (key === undefined || ! ['in', 'notIn'].includes(filter.operator) || filter.value === undefined) {
+            return
+        }
+
+        const known = filterLabels.value[filter.column] ?? {}
+        const values = (Array.isArray(filter.value) ? filter.value : filter.value.split(','))
+            .filter((value) => ! (value in known))
+
+        if (values.length === 0) {
+            return
+        }
+
+        const labels = await foreignLabels(connection, key, values).catch(() => ({}))
+        filterLabels.value = {
+            ...filterLabels.value,
+            [filter.column]: {
+                ...filterLabels.value[filter.column],
+                ...labels,
+            },
+        }
+    }))
+}
+
+const filtersFromRoute = (value: unknown): Filter[] => typeof value === 'string'
+    ? resolvePresets(JSON.parse(value) as Filter[], new Date())
+    : []
 
 const countExact = async () => {
     exactCount.value = (await post<{
@@ -1864,13 +2246,19 @@ watch(page, () => {
 })
 
 watch(() => route.query.filters, async (value) => {
-    filters.value = typeof value === 'string' ? JSON.parse(value) as Filter[] : []
+    filters.value = filtersFromRoute(value)
+    rowDrafts.value = {}
+    whereDraft.value = generatedWhere.value
     await reset()
+})
+
+watch([filters, foreignKeyByColumn], () => {
+    void loadFilterLabels()
 })
 
 onMounted(async () => {
     try {
-        filters.value = typeof route.query.filters === 'string' ? JSON.parse(route.query.filters) as Filter[] : []
+        filters.value = filtersFromRoute(route.query.filters)
         const [loaded] = await Promise.all([get<TableStructure>(root), load()])
         structure.value = loaded
     } catch (failure) {
@@ -1918,43 +2306,71 @@ onMounted(async () => {
         <div v-if="error" class="callout error">{{ error }}</div>
 
         <template v-if="tab === 'data' && structure">
-            <form class="card filter-bar" @submit.prevent="applyFilters">
-                <FilterIcon class="icon-sm faint" />
-                <span v-if="filters.length === 0" class="muted small">No filters – showing all rows</span>
-                <div v-for="(filter, index) in filters" :key="index" class="filter">
-                    <span class="select">
-                        <select v-model="filter.column">
-                            <option v-for="column in structure.columns" :key="column.name" :value="column.name">
-                                {{ column.name }}
-                            </option>
-                        </select>
-                        <ChevronDown class="icon-sm chevron" />
-                    </span>
-                    <span class="select">
-                        <select v-model="filter.operator">
-                            <option v-for="operator in operators" :key="operator.value" :value="operator.value">
-                                {{ operator.label }}
-                            </option>
-                        </select>
-                        <ChevronDown class="icon-sm chevron" />
-                    </span>
-                    <input
-                        v-if="filter.operator !== 'null' && filter.operator !== 'notNull'"
-                        v-model="filter.value"
-                        class="input mono value"
-                        placeholder="value"
+            <form class="card filter-bar" @submit.prevent>
+                <div class="chips" :class="{ full: filters.length > 0 }">
+                    <FilterIcon class="icon-sm faint bar-icon" />
+                    <span
+                        v-if="filters.length === 0"
+                        class="muted small"
+                        title="Right-click a cell or a column header to filter by it"
                     >
+                        No filters – showing all rows
+                    </span>
+                    <template v-for="chip in chips" :key="chip.index">
+                        <span v-if="chip.index > 0" class="and">and</span>
+                        <span class="chip">
+                            <button
+                                type="button"
+                                class="chip-body"
+                                data-filter-trigger
+                                :title="`Edit the filter on ${chip.filter.column}`"
+                                :aria-label="`${chip.filter.column} ${chip.operator} ${chip.value}`.trim()"
+                                @click="openColumnPanel(chip.filter.column, $event.currentTarget as HTMLElement)"
+                            >
+                                <span class="chip-column mono">{{ chip.filter.column }}</span>
+                                <span class="chip-operator">{{ chip.operator }}</span>
+                                <span v-if="chip.value" class="chip-value mono">{{ chip.value }}</span>
+                            </button>
+                            <button
+                                type="button"
+                                class="chip-remove"
+                                :title="`Remove the filter on ${chip.filter.column}`"
+                                @click="removeFilter(chip.index)"
+                            >
+                                <X class="icon-sm" />
+                            </button>
+                        </span>
+                    </template>
                     <button
                         type="button"
-                        class="btn ghost icon-only"
-                        title="Remove filter"
-                        @click="filters.splice(index, 1)"
+                        class="btn ghost"
+                        data-filter-trigger
+                        @click="openPicker($event.currentTarget as HTMLElement)"
                     >
-                        <X class="icon-sm" />
+                        <Plus class="icon-sm" />Filter
+                    </button>
+                    <button v-if="filters.length > 0" type="button" class="btn ghost clear" @click="clearFilters">
+                        Clear all
                     </button>
                 </div>
-                <button type="button" class="btn ghost" @click="addFilter"><Plus class="icon-sm" />Filter</button>
-                <button v-if="filters.length > 0" type="submit" class="btn primary">Apply</button>
+                <button
+                    type="button"
+                    class="btn"
+                    :class="{ active: filterRow }"
+                    title="Show a filter input under every column"
+                    @click="toggleFilterRow"
+                >
+                    <Rows3 class="icon-sm" />Filter row
+                </button>
+                <button
+                    type="button"
+                    class="btn"
+                    :class="{ active: whereOpen }"
+                    title="See the filters as SQL and continue in the query editor"
+                    @click="toggleWhere"
+                >
+                    <Code2 class="icon-sm" />WHERE
+                </button>
                 <span class="spacer" />
                 <template v-if="checked.size > 0">
                     <span class="selection">{{ checked.size }} selected</span>
@@ -2025,6 +2441,23 @@ onMounted(async () => {
                     <a :href="exportUrl('json')">JSON</a>
                     <a :href="exportUrl('sql')">SQL</a>
                 </div>
+                <div v-if="whereOpen" class="where">
+                    <textarea
+                        v-model="whereDraft"
+                        class="input mono where-sql"
+                        spellcheck="false"
+                        aria-label="WHERE condition"
+                        :placeholder="'No filters yet. Write a condition, for example total > 100'"
+                    />
+                    <div class="where-actions">
+                        <button type="button" class="btn primary" @click="openWhereInQuery">
+                            <ArrowRight class="icon-sm" />Open in Query
+                        </button>
+                        <span class="muted small">
+                            The conditions of the chips as SQL. Edit them freely and run the query in the editor.
+                        </span>
+                    </div>
+                </div>
             </form>
 
             <div class="split">
@@ -2049,11 +2482,14 @@ onMounted(async () => {
                                         :class="[{
                                             num: isNumeric(column),
                                             dragging: dragged === column,
+                                            filtered: columnFilter(column) !== null,
                                         }, dropClass(column)]"
                                         :style="columnStyle(column)"
+                                        :data-column="column"
                                         draggable="true"
-                                        title="Click to sort, drag to move the column"
+                                        title="Click to sort, drag to move the column, right-click for filters"
                                         @click="onHeaderClick(column)"
+                                        @contextmenu.prevent="openHeaderMenu(column, $event)"
                                         @dragstart="onHeaderDragStart($event, column)"
                                         @dragover="onHeaderDragOver($event, column)"
                                         @drop="onHeaderDrop"
@@ -2070,6 +2506,19 @@ onMounted(async () => {
                                                 <span v-if="sort === column" class="sort">
                                                     {{ direction === 'asc' ? '↑' : '↓' }}
                                                 </span>
+                                                <button
+                                                    type="button"
+                                                    class="th-menu"
+                                                    :class="{ active: columnFilter(column) !== null }"
+                                                    data-filter-trigger
+                                                    :title="`Sort and filter ${column}`"
+                                                    :aria-label="`Sort and filter ${column}`"
+                                                    draggable="false"
+                                                    @click.stop="openHeaderMenu(column, $event)"
+                                                >
+                                                    <FilterIcon v-if="columnFilter(column)" class="icon-sm" />
+                                                    <ChevronDown v-else class="icon-sm" />
+                                                </button>
                                             </span>
                                             <span class="th-type">
                                                 <template v-if="foreignKeyByColumn.get(column)">
@@ -2086,6 +2535,39 @@ onMounted(async () => {
                                             @click.stop
                                             @dblclick.stop="layout.resize(column, null)"
                                         />
+                                    </th>
+                                </tr>
+                                <tr v-if="filterRow" class="filter-row">
+                                    <th class="row-check" />
+                                    <th v-for="column in columns" :key="column" :style="columnStyle(column)">
+                                        <span
+                                            v-if="kindOf(column) === 'number' || kindOf(column) === 'text'"
+                                            class="row-input"
+                                        >
+                                            <input
+                                                class="input mono"
+                                                :class="{ active: columnFilter(column) !== null }"
+                                                :value="rowValue(column)"
+                                                :placeholder="rowPlaceholder(column)"
+                                                :aria-label="`Filter ${column}`"
+                                                @input="setRowDraft(column, $event)"
+                                                @keydown.enter.prevent="commitRow(column)"
+                                                @keydown.esc="rowDrafts = {}"
+                                                @blur="commitRow(column)"
+                                            >
+                                            <span v-if="rowHint(column)" class="row-hint">{{ rowHint(column) }}</span>
+                                        </span>
+                                        <button
+                                            v-else-if="kindOf(column) !== 'other'"
+                                            type="button"
+                                            class="row-button"
+                                            :class="{ active: columnFilter(column) !== null }"
+                                            data-filter-trigger
+                                            @click="openColumnPanel(column, $event.currentTarget as HTMLElement)"
+                                        >
+                                            <span class="row-button-text">{{ rowButtonText(column) }}</span>
+                                            <ChevronDown class="icon-sm" />
+                                        </button>
                                     </th>
                                 </tr>
                             </thead>
@@ -2114,6 +2596,10 @@ onMounted(async () => {
                                         :title="cellTitle(index, column)"
                                         @mousedown="placeCursor(index, column)"
                                         @dblclick="editCell(index, column)"
+                                        @contextmenu.prevent="onCellContext(index, column, $event)"
+                                        @touchstart.passive="startPress(index, column, $event)"
+                                        @touchend="cancelPress"
+                                        @touchmove.passive="cancelPress"
                                     >
                                         <div
                                             v-if="isEditing(index, column) && editingCell"
@@ -2185,6 +2671,14 @@ onMounted(async () => {
                             <span class="empty-icon"><FilterIcon class="icon" /></span>
                             <h3>No rows</h3>
                             <p>{{ filters.length > 0 ? 'No row matches the filters.' : 'The table is empty.' }}</p>
+                            <button
+                                v-if="filters.length > 0"
+                                type="button"
+                                class="btn"
+                                @click="removeFilter(filters.length - 1)"
+                            >
+                                <Undo2 class="icon-sm" />Remove the last filter
+                            </button>
                         </div>
                     </div>
                     <div class="pager">
@@ -2794,6 +3288,70 @@ onMounted(async () => {
                 </template>
             </dl>
         </div>
+        <FloatingPanel
+            v-if="popup"
+            :anchor="popup.anchor"
+            :label="popup.kind === 'cell' ? 'Cell actions' : 'Column filter'"
+            :width="popup.kind === 'cell' ? 270 : 300"
+            @close="popup = null"
+        >
+            <ColumnFilterPanel
+                v-if="popup.kind === 'column' && columnDefinition(popup.column)"
+                :key="popupSerial"
+                :column="columnDefinition(popup.column) as Column"
+                :kind="kindOf(popup.column)"
+                :filter="popup.draft ?? columnFilter(popup.column)"
+                :others="filters.filter((filter) => filter.column !== (popup?.kind === 'column' ? popup.column : ''))"
+                :root="root"
+                :connection="connection"
+                :engine="engine"
+                :foreign-key="foreignKeyByColumn.get(popup.column) ?? null"
+                :sorted="sort === popup.column ? direction : null"
+                :hideable="columns.includes(popup.column) && columns.length > 1"
+                @apply="(filter, labels) => popup?.kind === 'column' && setColumnFilter(popup.column, filter, labels)"
+                @sort="(order) => popup?.kind === 'column' && sortColumn(popup.column, order)"
+                @hide="popup?.kind === 'column' && hideColumn(popup.column)"
+            />
+            <CellFilterMenu
+                v-else-if="popupCell"
+                :key="popupSerial"
+                :column="popupCell.column"
+                :kind="popupCell.kind"
+                :value="popupCell.value"
+                :nullable="popupCell.nullable"
+                :with-time="popupCell.withTime"
+                :label="popupCell.label"
+                :editable="canEdit"
+                @filter="(filter) => setColumnFilter(filter.column, filter)"
+                @contains="filterContaining"
+                @copy="copyCellValue"
+                @copy-condition="copyCellCondition"
+                @follow="followCell"
+                @edit="editPopupCell"
+            />
+            <div v-else-if="popup.kind === 'picker'" class="picker">
+                <input
+                    v-model="pickerTerm"
+                    class="input"
+                    placeholder="Filter by column…"
+                    aria-label="Find a column"
+                    data-autofocus
+                    @keydown.enter.prevent="pickerColumns[0] && pickColumn(pickerColumns[0].name)"
+                >
+                <div class="picker-list">
+                    <button
+                        v-for="column in pickerColumns"
+                        :key="column.name"
+                        type="button"
+                        @click="pickColumn(column.name)"
+                    >
+                        <span class="mono">{{ column.name }}</span>
+                        <span class="picker-type mono">{{ column.columnType }}</span>
+                    </button>
+                    <p v-if="pickerColumns.length === 0" class="muted small">No column matches</p>
+                </div>
+            </div>
+        </FloatingPanel>
     </div>
 </template>
 
@@ -2848,17 +3406,272 @@ h2 {
     padding: 10px 12px;
 }
 
-.filter {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    padding: 3px;
-    border-radius: 9px;
-    background: var(--subtle);
+.bar-icon {
+    flex: none;
 }
 
-.filter .value {
-    width: 160px;
+@media (max-width: 600px) {
+    .bar-icon {
+        display: none;
+    }
+}
+
+.chips {
+    display: flex;
+    flex: 1 1 320px;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+.chips.full {
+    flex-basis: 100%;
+}
+
+.and {
+    color: var(--faint);
+    font-size: 12px;
+}
+
+.chip {
+    display: inline-flex;
+    align-items: center;
+    max-width: 100%;
+    min-height: 30px;
+    border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+    border-radius: 999px;
+    background: var(--accent-soft);
+}
+
+.chip:hover {
+    border-color: var(--accent);
+}
+
+.chip-body {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 5px;
+    min-width: 0;
+    padding: 4px 2px 4px 11px;
+    border: none;
+    background: transparent;
+    color: var(--text);
+    font-size: 13px;
+}
+
+.chip-column {
+    font-size: 12.5px;
+    font-weight: 600;
+}
+
+.chip-operator {
+    color: var(--accent-text);
+    font-weight: 500;
+    white-space: nowrap;
+}
+
+.chip-value {
+    max-width: 260px;
+    overflow: hidden;
+    font-size: 12.5px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.chip-remove {
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    margin-right: 3px;
+    border: none;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--muted);
+}
+
+.chip-remove:hover {
+    background: color-mix(in srgb, var(--accent) 18%, transparent);
+    color: var(--text);
+}
+
+.btn.active {
+    border-color: transparent;
+    background: var(--accent-soft);
+    color: var(--accent-text);
+}
+
+.clear {
+    color: var(--muted);
+}
+
+.where {
+    flex-basis: calc(100% + 24px);
+    margin: 2px -12px -10px;
+    padding: 10px 12px;
+    border-top: 1px solid var(--border);
+}
+
+.where-sql {
+    width: 100%;
+    min-height: 76px;
+    resize: vertical;
+    line-height: 1.5;
+}
+
+.where-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin-top: 8px;
+}
+
+th.filtered {
+    background: color-mix(in srgb, var(--accent-soft) 55%, transparent);
+}
+
+.th-menu {
+    display: inline-grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    margin-left: 1px;
+    border: none;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--faint);
+    opacity: 0;
+}
+
+.sortable:hover .th-menu,
+.th-menu:focus-visible,
+.th-menu.active {
+    opacity: 1;
+}
+
+.th-menu:hover {
+    background: var(--hover);
+    color: var(--text);
+}
+
+.th-menu.active {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+}
+
+.filter-row th {
+    padding: 5px 6px;
+    background: var(--surface-2);
+}
+
+.row-input {
+    position: relative;
+    display: block;
+}
+
+.row-input .input,
+.row-button {
+    width: 100%;
+    min-width: 90px;
+    height: 30px;
+    font-size: 12px;
+}
+
+.row-input .input {
+    padding-right: 34px;
+}
+
+.row-input .input.active,
+.row-button.active {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+}
+
+.row-hint {
+    position: absolute;
+    top: 50%;
+    right: 5px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--accent);
+    color: #fff;
+    font-size: 10.5px;
+    font-weight: 600;
+    pointer-events: none;
+    transform: translateY(-50%);
+}
+
+.row-button {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    padding: 0 8px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    color: var(--muted);
+    font-weight: 400;
+}
+
+.row-button.active {
+    color: var(--text);
+}
+
+.row-button-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.picker {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px;
+}
+
+.picker-list {
+    display: flex;
+    flex-direction: column;
+    max-height: 300px;
+    overflow-y: auto;
+}
+
+.picker-list button {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-height: 32px;
+    padding: 6px 8px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-2);
+    font-size: 12.5px;
+    text-align: left;
+}
+
+.picker-list button:hover,
+.picker-list button:focus-visible {
+    outline: none;
+    background: var(--hover);
+    color: var(--text);
+}
+
+.picker-type {
+    overflow: hidden;
+    color: var(--faint);
+    font-size: 11px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.empty-state .btn {
+    margin-top: 8px;
 }
 
 .export {

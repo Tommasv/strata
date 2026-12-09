@@ -273,10 +273,14 @@ export type CellValue = string | number | boolean | null | BinaryValue
 
 export type Row = Record<string, CellValue>
 
-export type Filter = {
-    column: string
-    operator: string
-    value?: string
+export type { Filter } from './filters'
+
+export type ValueCounts = {
+    values: Array<{
+        value: CellValue
+        count: number
+    }>
+    more: boolean
 }
 
 export type RowsPage = {

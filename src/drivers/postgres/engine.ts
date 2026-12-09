@@ -5,7 +5,7 @@ import { planAlter, planCreateTable, runAlter } from './alter.js'
 import { postgresMaintenance, runMaintenance } from './maintenance.js'
 import { listObjects, postgresObjectKinds, runObjectPlan } from './objects.js'
 import { applyRules, sampleColumns } from './anonymize.js'
-import { countRows, readRows, referencingRows } from './browse.js'
+import { countRows, readRows, referencingRows, valueCounts } from './browse.js'
 import { createPgClient, type PgClient } from './client.js'
 import { diffRows, diffSchemas } from './diff.js'
 import { createDatabase, changeRows, dropDatabase, dropDatabaseSql, listCollations, planTables, previewRowChanges,
@@ -64,6 +64,8 @@ export const createPostgresEngine = (config: ConnectionConfig): PostgresEngine =
         readRows: (database, structure, request, timeout) => readRows(client, database, structure, request, timeout),
         countRows: (database, structure, filters, timeout) => countRows(client, database, structure, filters,
             timeout),
+        valueCounts: (database, structure, column, filters, timeout) => valueCounts(client, database, structure,
+            column, filters, timeout),
         referencingRows: (database, structure, row, timeout) => referencingRows(client, database, structure, row,
             timeout),
         previewMutation: (_database, structure, mutation) => previewMutation(structure, mutation),
