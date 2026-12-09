@@ -117,7 +117,7 @@ database by its service name:
 ```yaml
 services:
     strata:
-        image: ghcr.io/tommasv/strata:0.5
+        image: ghcr.io/tommasv/strata:0.6
         environment:
             STRATA_CONNECTIONS: /etc/strata/connections.yaml
         volumes:

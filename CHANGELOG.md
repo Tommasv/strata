@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 – 2026-12-09
 
 - Friendlier filters in the table view: every filter is a chip above the table that opens for editing and has its own
   remove button, with undo. Filters come from a right-click on a cell (equals, excludes, more or less, same day,
