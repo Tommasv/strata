@@ -182,6 +182,11 @@ export const run = async (argv: string[], api: Api, print: (line: string) => voi
     const connections = await api('GET', '/api/connections') as Connection[]
     const connection = values.connection ?? connections[0]?.id
 
+    if (connections.length === 0) {
+        throw new CliError('Strata has no connections yet: add a server in Settings (the gear in the top bar) '
+            + 'or in the connections file')
+    }
+
     if (connection === undefined || ! connections.some((item) => item.id === connection)) {
         throw new CliError(`Unknown connection ${connection ?? ''}; available: ${connections.map((item) => item.id)
             .join(', ')}`)

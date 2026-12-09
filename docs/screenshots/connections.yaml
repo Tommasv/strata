@@ -1,0 +1,9 @@
+connections:
+    - id: local
+      label: Local MariaDB
+      host: shop-db
+      port: 3306
+      user: root
+      password: ''
+      mode: readWrite
+      writable: [shop, 'shop_*']

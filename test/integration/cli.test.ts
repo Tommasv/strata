@@ -112,4 +112,10 @@ describe('command line', () => {
         await expect(cli('explode', target)).rejects.toThrow('Unknown command')
         expect((await cli('--help'))[0]).toContain('Usage: strata')
     })
+
+    it('says how to add a connection when there is none', async () => {
+        const empty: Api = async () => []
+
+        await expect(run(['databases'], empty, () => undefined)).rejects.toThrow('no connections yet')
+    })
 })

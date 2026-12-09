@@ -18,7 +18,7 @@ const table = (name: string): TableSummary => ({
 
 describe('literal masking', () => {
     it('hides strings and numbers but keeps identifiers, LIMIT and OFFSET', () => {
-        expect(maskLiterals('SELECT t1.id FROM t1 WHERE email = \'a\'\'b@x.cz\' AND total > -12.5e3 '
+        expect(maskLiterals('SELECT t1.id FROM t1 WHERE email = \'a\'\'b@example.test\' AND total > -12.5e3 '
             + 'AND code IN (1, 2) LIMIT 10 OFFSET 20', 'mariadb'))
             .toBe('SELECT t1.id FROM t1 WHERE email = ? AND total > ? AND code IN (?, ?) LIMIT 10 OFFSET 20')
     })
@@ -34,7 +34,7 @@ describe('literal masking', () => {
     })
 
     it('masks values inside a PostgreSQL plan condition', () => {
-        expect(maskLiterals('Filter: ((email)::text = \'jana@x.cz\'::text) AND (id > 5)', 'postgres'))
+        expect(maskLiterals('Filter: ((email)::text = \'jana@example.test\'::text) AND (id > 5)', 'postgres'))
             .toBe('Filter: ((email)::text = ?::text) AND (id > ?)')
     })
 })

@@ -1,0 +1,50 @@
+# Screenshots and the animation of the README, made from the published image and made-up data:
+#   docker compose -f docs/screenshots/compose.yaml run --rm capture
+#   docker compose -f docs/screenshots/compose.yaml down -v
+name: strata-screenshots
+
+services:
+    shop-db:
+        image: mariadb:10.11
+        environment:
+            MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: '1'
+        command: ['--character-set-server=utf8mb4', '--collation-server=utf8mb4_unicode_ci']
+        tmpfs:
+            - /var/lib/mysql
+        volumes:
+            - ./shop.sql:/docker-entrypoint-initdb.d/shop.sql:ro
+        healthcheck:
+            test: ['CMD', 'healthcheck.sh', '--connect', '--innodb_initialized']
+            interval: 3s
+            timeout: 3s
+            retries: 60
+
+    strata:
+        image: ${STRATA_IMAGE:-ghcr.io/tommasv/strata:0.5}
+        environment:
+            STRATA_CONNECTIONS: /etc/strata/connections.yaml
+        volumes:
+            - ./connections.yaml:/etc/strata/connections.yaml:ro
+        tmpfs:
+            - /app/data:uid=1000,gid=1000
+        ports:
+            - '127.0.0.1:${STRATA_SCREENSHOT_PORT:-4599}:80'
+        depends_on:
+            shop-db:
+                condition: service_healthy
+
+    capture:
+        image: mcr.microsoft.com/playwright:v1.65.0-noble
+        network_mode: service:strata
+        shm_size: 1gb
+        working_dir: /work
+        environment:
+            STRATA_URL: http://localhost
+            STRATA_ONLY: ${STRATA_ONLY:-}
+        volumes:
+            - ./:/work
+            - ../images:/images
+        command: ['sh', '-c', 'apt-get update -qq && apt-get install -y -qq ffmpeg >/dev/null && npm install --prefix /opt/capture --silent playwright@1.65.0 && cp capture.mjs /opt/capture/ && node /opt/capture/capture.mjs']
+        depends_on:
+            strata:
+                condition: service_healthy

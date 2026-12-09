@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- The compose file of the repository starts the published image, so the quick start no longer builds Strata from the
+  source (`STRATA_VERSION=dev docker compose up --build` still does).
+- The `strata` command says how to add a connection when Strata has none yet, instead of an empty list of
+  connections.
+- The README starts with screenshots, an animation and a comparison with other tools; the reference parts moved to
+  `docs/`.
+
 ## 0.5.0 – 2026-12-08
 
 - Safe copies of production data for MariaDB, also from MySQL 8 dumps: an anonymized import goes through a hidden

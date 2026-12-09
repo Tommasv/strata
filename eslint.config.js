@@ -95,7 +95,7 @@ export default tseslint.config(
         },
     },
     {
-        files: ['**/*.{ts,vue,js}'],
+        files: ['**/*.{ts,vue,js,mjs}'],
         plugins: {
             '@stylistic': stylistic,
         },
@@ -106,6 +106,16 @@ export default tseslint.config(
             'vue/max-attributes-per-line': 'off',
             'vue/singleline-html-element-content-newline': 'off',
             'vue/multi-word-component-names': 'off',
+        },
+    },
+    {
+        files: ['docs/screenshots/*.mjs'],
+        languageOptions: {
+            globals: {
+                console: 'readonly',
+                document: 'readonly',
+                fetch: 'readonly',
+            },
         },
     },
     {
