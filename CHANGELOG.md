@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.12.0 – 2026-12-10
 
 - Server → Users on MariaDB and PostgreSQL: the users with the databases they may read or change; create a user,
   change a password, set read, read & write, full or no access per database, or delete a user, always with the SQL

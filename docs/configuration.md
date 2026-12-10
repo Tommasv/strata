@@ -9,12 +9,12 @@ holds the server bundled into one file, the UI and prebuilt SQLite bindings for 
 Windows on x64 and arm64, so it needs only Node 24 and no `node_modules`:
 
 ```bash
-tar -xzf strata-0.11.0.tar.gz
-STRATA_CONNECTIONS=./connections.yaml STRATA_DATA_DIR=./data STRATA_PORT=4590 node strata-0.11.0/server/main.mjs
+tar -xzf strata-0.12.0.tar.gz
+STRATA_CONNECTIONS=./connections.yaml STRATA_DATA_DIR=./data STRATA_PORT=4590 node strata-0.12.0/server/main.mjs
 ```
 
 Without Docker it listens on `127.0.0.1` only; set `STRATA_LISTEN_HOST=0.0.0.0` to reach it from other machines, and
-then only with users (see [Users and sign-in](security.md#users-and-sign-in)). `strata-0.11.0/strata` is the command line
+then only with users (see [Users and sign-in](security.md#users-and-sign-in)). `strata-0.12.0/strata` is the command line
 client. Dumps and SQL imports call `mariadb-dump`, `mariadb`, `pg_dump` and
 `psql`, so install the clients you need on that machine; everything else works without them. With Node and the
 dependencies installed, `npm run build:standalone` builds the same archive into `dist/standalone`.
