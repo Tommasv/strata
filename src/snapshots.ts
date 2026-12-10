@@ -50,6 +50,8 @@ type Running = {
     done: Promise<void>
 }
 
+export const migrationTrialNote = 'Saved by the migration check before a trial run'
+
 export class NotFound extends Error {
     readonly statusCode = 404
 }
@@ -81,6 +83,18 @@ export const createSnapshotService = (
         }
 
         return snapshot
+    }
+
+    const undoesTrial = async (engine: Engine, snapshot: StateSummary): Promise<boolean> => {
+        if (snapshot.note !== migrationTrialNote || snapshot.kind !== 'manual') {
+            return false
+        }
+
+        const newest = (await engine.states.list())
+            .filter((item) => item.sourceDatabase === snapshot.sourceDatabase && item.kind === 'manual')
+            .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]
+
+        return newest?.id === snapshot.id
     }
 
     const run = (
@@ -336,6 +350,9 @@ export const createSnapshotService = (
 
             return result
         },
+        saveBeforeTrial: (engine: Engine, database: string): string => self.save(engine, database,
+            `Before trying a migration, ${new Date().toISOString().slice(0, 16).replace('T', ' ')} UTC`,
+            migrationTrialNote),
         save: (engine: Engine, database: string, name: string, note: string): string => {
             assertWritable(engine.config, database)
             const snapshotId = newSnapshotId()
@@ -355,11 +372,20 @@ export const createSnapshotService = (
                 await prepareById(engine, snapshotId)
             }, undoSave(engine))
         },
-        restore: async (engine: Engine, database: string, snapshotId: string, confirmText: string | undefined):
-            Promise<string> => {
+        restore: async (
+            engine: Engine,
+            database: string,
+            snapshotId: string,
+            confirmText: string | undefined,
+            confirmed = false,
+        ): Promise<string> => {
             assertWritable(engine.config, database)
-            assertTypedConfirmation(database, confirmText, `Restoring replaces all tables of ${database}`)
             const snapshot = await findSnapshot(engine, database, snapshotId)
+
+            if (! confirmed || ! await undoesTrial(engine, snapshot)) {
+                assertTypedConfirmation(database, confirmText, `Restoring replaces all tables of ${database}`)
+            }
+
             const autoId = newSnapshotId()
 
             return run(engine, {

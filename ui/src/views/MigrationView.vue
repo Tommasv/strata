@@ -4,6 +4,7 @@ import {
     CircleAlert,
     Copy,
     FileUp,
+    FlaskConical,
     FolderUp,
     Info,
     ShieldCheck,
@@ -13,6 +14,7 @@ import {
 import { computed, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { base, post } from '../api'
+import MigrationTrial from '../components/MigrationTrial.vue'
 import SqlEditor from '../components/SqlEditor.vue'
 
 type Severity = 'error' | 'warning' | 'info'
@@ -74,6 +76,7 @@ const showQuiet = ref(false)
 const copied = ref<string | null>(null)
 const fileInput = ref<HTMLInputElement | null>(null)
 const folderInput = ref<HTMLInputElement | null>(null)
+const trial = ref<InstanceType<typeof MigrationTrial> | null>(null)
 
 const servers = ['mariadb:10.6', 'mariadb:10.11', 'mariadb:11.4', 'mariadb:11.8', 'mysql:8.0', 'mysql:8.4']
 
@@ -167,6 +170,12 @@ const check = async () => {
     }
 }
 
+const tryMigration = () => {
+    const sql = sources.value.map((source) => `${source.sql.trim().replace(/;\s*$/, '')};`).join('\n')
+
+    void trial.value?.start(sql, report.value?.statements.length ?? null)
+}
+
 const size = (statement: Statement): string => {
     if (statement.tableBytes === null) {
         return ''
@@ -241,6 +250,14 @@ const severityIcon = (severity: Severity) => severity === 'error'
                 <button class="btn primary" :disabled="busy || sources.length === 0" @click="check">
                     <ShieldCheck class="icon-sm" />{{ busy ? 'Checking…' : 'Check' }}
                 </button>
+                <button
+                    class="btn"
+                    :disabled="busy || sources.length === 0 || trial?.busy"
+                    title="Save the state of the database, run the migration on it and undo it with one click"
+                    @click="tryMigration"
+                >
+                    <FlaskConical class="icon-sm" />Try on {{ database }}
+                </button>
                 <button class="btn ghost" @click="fileInput?.click()">
                     <FileUp class="icon-sm" />Open files
                 </button>
@@ -257,6 +274,8 @@ const severityIcon = (severity: Severity) => severity === 'error'
         </div>
 
         <div v-if="error" class="callout error"><CircleAlert class="icon" />{{ error }}</div>
+
+        <MigrationTrial :key="`${connection}/${database}`" ref="trial" :connection="connection" :database="database" />
 
         <template v-if="report">
             <div class="summary">

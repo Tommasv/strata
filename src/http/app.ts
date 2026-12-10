@@ -1667,12 +1667,22 @@ export const createApp = (options: AppOptions): {
         }
         Body: {
             confirmText?: string
+            confirmed?: boolean
         }
     }>(
         '/api/c/:connection/db/:database/snapshots/:id/restore',
         async (request) => ({
             operationId: await snapshots.restore(await databaseFor(request.params), request.params.database,
-                request.params.id, request.body?.confirmText),
+                request.params.id, request.body?.confirmText, request.body?.confirmed === true),
+        }),
+    )
+
+    app.post<{
+        Params: DatabaseParams
+    }>(
+        '/api/c/:connection/db/:database/migration-trial',
+        async (request) => ({
+            operationId: snapshots.saveBeforeTrial(await databaseFor(request.params), request.params.database),
         }),
     )
 

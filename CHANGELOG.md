@@ -5,6 +5,9 @@
 - Relations of large schemas (over 24 tables): tables are grouped by their foreign keys, each group named by its
   common prefix or main table, with the arrows inside a group, the number of keys between groups, a minimap and a
   list of groups to open one with its columns. The SVG and PNG download includes the groups.
+- Try a migration on the database from the migration check: Strata saves a state first, runs the statements one by
+  one with their real time and rows, shows the schema and row count changes, and undoes the migration with one click
+  while the state is the newest one.
 
 ## 0.9.0 – 2026-12-10
 

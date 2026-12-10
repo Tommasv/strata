@@ -343,3 +343,63 @@ describe('saved states', () => {
         expect(unknown.statusCode).toBe(404)
     })
 })
+
+describe('trying a migration', () => {
+    const tryMigration = async () => {
+        const response = await post(`${base}/migration-trial`)
+        expect(response.statusCode, response.body).toBe(200)
+        const operation = await finish(response.json().operationId)
+        expect(operation.state).toBe('done')
+
+        return defined((await overview()).snapshots.find((item) => item.id === operation.snapshotId))
+    }
+
+    const run = (sql: string) => post(`${base}/query`, {
+        sql,
+        confirmText: database,
+    })
+
+    it('saves a state first and undoes the migration with a click, while it is the newest state', async () => {
+        const original = await fingerprint(database)
+        const trial = await tryMigration()
+        const response = await run(`ALTER TABLE customers ADD COLUMN source VARCHAR(20) NULL;
+            UPDATE customers SET source = 'web';
+            ALTER TABLE customers ADD COLUMN source VARCHAR(20) NULL;
+            UPDATE customers SET source = 'never'`)
+        expect(response.statusCode, response.body).toBe(200)
+        const results = response.json()
+
+        expect(trial.name).toMatch(/^Before trying a migration, \d{4}-\d\d-\d\d \d\d:\d\d UTC$/)
+        expect(results).toHaveLength(3)
+        expect(results[1].affectedRows).toBeGreaterThan(0)
+        expect(results[2].error).toContain('Duplicate column')
+
+        const restored = await post(`${base}/snapshots/${trial.id}/restore`, {
+            confirmed: true,
+        })
+        expect(restored.statusCode, restored.body).toBe(200)
+        expect((await finish(restored.json().operationId)).state).toBe('done')
+        expect(await fingerprint(database)).toEqual(original)
+    })
+
+    it('still asks for the database name to restore any other state', async () => {
+        const trial = await tryMigration()
+        const manual = await save('manual after trial')
+        const older = await post(`${base}/snapshots/${trial.id}/restore`, {
+            confirmed: true,
+        })
+        const other = await post(`${base}/snapshots/${manual.id}/restore`, {
+            confirmed: true,
+        })
+
+        expect(older.statusCode).toBe(409)
+        expect(older.json()).toMatchObject({
+            confirmation: 'typed',
+            expected: database,
+        })
+        expect(other.statusCode).toBe(409)
+        expect((await post(`${base}/snapshots/missing/restore`, {
+            confirmed: true,
+        })).statusCode).toBe(404)
+    })
+})

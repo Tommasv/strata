@@ -472,6 +472,7 @@ export type Operation = {
     step: string
     error: string | null
     createdAt: string
+    snapshotId?: string | null
     detail?: Record<string, unknown>
     progress: {
         step: string

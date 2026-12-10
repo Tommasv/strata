@@ -13,7 +13,7 @@ Everything Strata does, with the details of each feature. Back to the [README](.
 | Schema comparison | Compare with another database or a saved state and get the ALTER statements as a migration |
 | Live queries | Watch what the application sends to the server for 10 minutes, grouped, with N+1 detection |
 | Slow queries | Record slow queries for a while or open a slow query log, grouped by shape and sorted by total time, and check the worst ones with the advisor; for MariaDB also collect them in the background (off until you turn it on per database), compare before and after a change and find duplicate and unused indexes |
-| Migration check | MariaDB and MySQL: say for each statement of a migration whether the server changes the table instantly, rebuilds it in place or copies it while writes wait, with the real table size, an estimate and a safer form; `strata migration-check` exits with 1 for CI |
+| Migration check | MariaDB and MySQL: say for each statement of a migration whether the server changes the table instantly, rebuilds it in place or copies it while writes wait, with the real table size, an estimate and a safer form; try it on the database with a state saved first, see the real time of each statement and what changed, and undo it with one click; `strata migration-check` exits with 1 for CI |
 | Structure editing | Create tables with columns and a primary key; add, change, drop and drag columns into place; indexes and foreign keys; rename, copy (with or without rows), empty or drop tables; optional state first |
 | Views and routines | List views, triggers, procedures, functions and events with their definitions; create, edit and drop them from templates, with the old definition put back when a new one fails |
 | Table operations | Change the storage engine, convert the collation, set the comment and the next AUTO_INCREMENT; CHECK, ANALYZE, OPTIMIZE and REPAIR (VACUUM and REINDEX in PostgreSQL and SQLite) |
@@ -151,6 +151,12 @@ Give files, folders (read recursively, in the order of their names) or `-` for s
 it finds an error or a warning (`--fail-on error` only for errors); `--json` prints the whole report. `--server`
 checks without a connection for a given server (`mariadb:10.11`, `mysql:8.0`; without a patch number the
 latest release of that version), without table sizes. Mark a statement you have thought through with `-- strata:allow drop-column` to keep it out of the count.
+
+**Try on the database** saves a state of the database, runs the migration statement by statement and shows the time
+each took on this server, the rows it changed, the tables whose structure changed and the tables with a different
+number of rows. It stops at the first statement that fails. **Undo migration** restores the saved state with a click
+while it is the newest state of the database; after another state was saved it asks for the database name like any
+restore. The restore saves the migrated tables first, so both versions stay on the States page.
 
 ### Collected queries
 
