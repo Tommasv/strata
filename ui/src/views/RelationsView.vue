@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Boxes, Download, Network, Search } from 'lucide-vue-next'
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { base, get, type Relations } from '../api'
 import RelationGraph from '../components/RelationGraph.vue'
@@ -20,6 +20,25 @@ const error = ref<string | null>(null)
 const overviewLimit = 24
 const graphView = ref<InstanceType<typeof RelationGraph> | null>(null)
 const exporting = ref(false)
+const groupingKey = 'strata.relations.grouped'
+
+const readGrouping = (): boolean => {
+    try {
+        return window.localStorage.getItem(groupingKey) !== 'off'
+    } catch {
+        return true
+    }
+}
+
+const grouped = ref(readGrouping())
+
+watch(grouped, (value) => {
+    try {
+        window.localStorage.setItem(groupingKey, value ? 'on' : 'off')
+    } catch {
+        return
+    }
+})
 
 const keys = computed(() => (relations.value?.foreignKeys ?? [])
     .filter((key) => showInferred.value || ! key.inferred)
@@ -73,6 +92,8 @@ const activeGroup = computed(() => {
 
     return groups.value.find((group) => group.tables.includes(member)) ?? null
 })
+
+const overviewShown = computed(() => focus.value === null && activeGroup.value === null && large.value)
 
 const setFocus = (table: string | null) => router.replace({
     query: table === null
@@ -135,6 +156,10 @@ onMounted(async () => {
                 <span class="badge accent">{{ declared }} foreign keys</span>
                 <span v-if="keys.length > declared" class="badge">{{ keys.length - declared }} inferred</span>
                 <span class="spacer" />
+                <div v-if="overviewShown" class="segmented" title="How to lay out all tables">
+                    <button :class="{ active: grouped }" @click="grouped = true">Grouped</button>
+                    <button :class="{ active: ! grouped }" @click="grouped = false">Ungrouped</button>
+                </div>
                 <div v-if="focus !== null" class="segmented" title="How far from the selected table to go">
                     <button :class="{ active: depth === 1 }" @click="depth = 1">Neighbours</button>
                     <button :class="{ active: depth === 2 }" @click="depth = 2">2 steps</button>
@@ -199,11 +224,11 @@ onMounted(async () => {
                     <RelationGraph
                         v-if="relations"
                         ref="graphView"
-                        :key="`${focus}:${activeGroup?.id}:${showInferred}:${depth}`"
+                        :key="`${focus}:${activeGroup?.id}:${showInferred}:${depth}:${grouped}`"
                         :tables="relations.tables"
                         :keys="keys"
                         :focus="focus"
-                        :groups="groups"
+                        :groups="grouped ? groups : []"
                         :only="activeGroup?.tables ?? null"
                         :depth="depth"
                         @open="open"
@@ -217,9 +242,9 @@ onMounted(async () => {
                 <span><span class="line dashed" />inferred from the column name</span>
                 <span>arrow points to the referenced table</span>
                 <span class="spacer" />
-                <span v-if="focus === null && activeGroup === null && large" class="faint">
-                    Tables grouped by their relations · the number on a line counts keys between groups ·
-                    hover a table to see all its relations
+                <span v-if="overviewShown && grouped" class="faint">
+                    Tables grouped by their relations · the number on a line counts keys between groups,
+                    point at it to see them · hover a table to see all its relations
                 </span>
                 <span v-else class="faint">
                     Hover to highlight · Focus to center a table · double-click to browse it

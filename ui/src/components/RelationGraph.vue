@@ -10,6 +10,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { ForeignKey, Relations } from '../api'
 import type { DiagramEdge, DiagramGroup, DiagramGroupLink, DiagramTable } from '../diagramExport'
 import type { RelationGroup } from '../relationGroups'
+import GroupEdge from './GroupEdge.vue'
 
 const props = withDefaults(defineProps<{
     tables: Relations['tables']
@@ -49,6 +50,8 @@ const flowId = `relations-${Math.random().toString(36).slice(2)}`
 const { fitView, zoomIn, zoomOut, edges: flowEdges, findNode, viewport } = useVueFlow(flowId)
 const container = ref<HTMLDivElement | null>(null)
 const hovered = ref<string | null>(null)
+const hoveredLink = ref<string | null>(null)
+const pinnedLink = ref<string | null>(null)
 const touched = ref(false)
 const rowHeight = 22
 const headerHeight = 34
@@ -222,8 +225,9 @@ const dagreLayout = (data: Map<string, TableNode>, keys: ForeignKey[], margin = 
 }
 
 const star = computed(() => props.focus !== null && props.depth === 1 && compact.value)
-const overview = computed(() => props.focus === null && props.only === null && compact.value
-    && props.groups.length > 0)
+const allTables = computed(() => props.focus === null && props.only === null && compact.value)
+const overview = computed(() => allTables.value && props.groups.length > 0)
+const flat = computed(() => allTables.value && props.groups.length === 0)
 
 type GroupBox = {
     group: RelationGroup
@@ -234,8 +238,9 @@ type GroupBox = {
     positions: Map<string, Point>
 }
 
-const gridLayout = (names: string[]): Map<string, Point> => {
-    const columns = Math.max(1, Math.round(Math.sqrt(names.length * (compactHeight + 14) / (nodeWidth + 24))))
+const gridLayout = (names: string[], aspect = 1): Map<string, Point> => {
+    const ratio = aspect * (compactHeight + 14) / (nodeWidth + 24)
+    const columns = Math.max(1, Math.round(Math.sqrt(names.length * ratio)))
     const rows = Math.ceil(names.length / columns)
 
     return new Map(names.map((name, index) => [
@@ -391,10 +396,7 @@ const overviewGraph = (data: Map<string, TableNode>, keys: ForeignKey[]) => {
             sourceHandle: `${out}:out`,
             target: groupNodeId(link.to.group),
             targetHandle: `${into}:in`,
-            type: 'default',
-            label: String(link.count),
-            labelBgPadding: [6, 3] as [number, number],
-            labelBgBorderRadius: 8,
+            type: 'group',
             class: 'group-edge',
             style: {
                 strokeWidth: Math.min(1.5 + Math.log2(link.count), 5),
@@ -402,6 +404,10 @@ const overviewGraph = (data: Map<string, TableNode>, keys: ForeignKey[]) => {
             data: {
                 base: 'group-edge',
                 count: link.count,
+                groups: [link.from.group.id, link.to.group.id],
+                title: `${link.count} ${link.count === 1 ? 'key' : 'keys'} between ${link.from.group.label} `
+                    + `and ${link.to.group.label}`,
+                flowId,
             },
         }
     })
@@ -417,9 +423,12 @@ const graph = computed(() => {
     const visibleKeys = props.keys.filter((key) => data.has(key.table) && data.has(key.referencedTable))
         .filter((key) => ! star.value || key.table === props.focus || key.referencedTable === props.focus)
     const grouped = overview.value ? overviewGraph(data, visibleKeys) : null
+    const layout = () => flat.value
+        ? gridLayout([...data.keys()].sort((a, b) => a.localeCompare(b)), 1.6)
+        : dagreLayout(data, visibleKeys)
     const positions = star.value
         ? starLayout(data, props.focus as string)
-        : grouped === null ? dagreLayout(data, visibleKeys) : new Map<string, Point>()
+        : grouped === null ? layout() : new Map<string, Point>()
     const nodes: Node[] = grouped?.nodes ?? [...data.entries()].map(([name, node]) => ({
         id: name,
         type: 'table',
@@ -468,8 +477,35 @@ const graph = computed(() => {
     }
 })
 
+const activeLink = computed(() => hoveredLink.value ?? pinnedLink.value)
+
+const linkGroups = computed(() => {
+    const edge = graph.value.edges.find((item) => item.id === activeLink.value)
+
+    return edge === undefined ? null : new Set(edge.data.groups as string[])
+})
+
+const linksGroups = (key: ForeignKey, pair: Set<string>): boolean => {
+    const from = groupOf.value.get(key.table)?.id
+    const to = groupOf.value.get(key.referencedTable)?.id
+
+    return from !== undefined && to !== undefined && from !== to && pair.has(from) && pair.has(to)
+}
+
 const related = computed(() => {
     const names = new Set<string>()
+    const pair = linkGroups.value
+
+    if (pair !== null) {
+        for (const key of props.keys) {
+            if (linksGroups(key, pair)) {
+                names.add(key.table)
+                names.add(key.referencedTable)
+            }
+        }
+
+        return names
+    }
 
     if (hovered.value === null) {
         return names
@@ -490,14 +526,47 @@ const related = computed(() => {
     return names
 })
 
-watch(hovered, (name) => {
+const highlighting = computed(() => hovered.value !== null || linkGroups.value !== null)
+
+const keyOfEdge = computed(() => new Map(props.keys.map((key) => [`${key.table}.${key.name}`, key])))
+
+type EdgeRef = Pick<Edge, 'id' | 'type' | 'source' | 'target'>
+
+const edgeActive = (edge: EdgeRef): boolean => {
+    const pair = linkGroups.value
+
+    if (pair === null) {
+        return edge.source === hovered.value || edge.target === hovered.value
+    }
+
+    if (edge.type === 'group') {
+        return edge.id === activeLink.value
+    }
+
+    const key = keyOfEdge.value.get(edge.id)
+
+    return key !== undefined && linksGroups(key, pair)
+}
+
+const linkState = (edge: EdgeRef): '' | 'active' | 'faded' => {
+    if (! highlighting.value) {
+        return ''
+    }
+
+    return edgeActive(edge) ? 'active' : 'faded'
+}
+
+watch([hovered, activeLink], () => {
     for (const edge of flowEdges.value) {
-        const active = edge.source === name || edge.target === name
-        const state = name === null ? '' : active ? ' active' : ' faded'
-        edge.class = `${String(edge.data?.base ?? 'relation-edge')}${state}`
-        edge.zIndex = active ? 5 : 0
+        const state = linkState(edge)
+        edge.class = `${String(edge.data?.base ?? 'relation-edge')}${state === '' ? '' : ` ${state}`}`
+        edge.zIndex = state === 'active' ? 5 : 0
     }
 })
+
+const pickLink = (id: string) => {
+    pinnedLink.value = pinnedLink.value === id ? null : id
+}
 
 const clusterSides = [
     {
@@ -639,7 +708,7 @@ onBeforeUnmount(() => {
     <div
         ref="container"
         class="relation-graph-wrap"
-        :class="{ star, overview, mapped: compact }"
+        :class="{ star, overview, flat, mapped: compact }"
         :style="{ '--label-scale': labelScale }"
     >
         <VueFlow
@@ -655,6 +724,7 @@ onBeforeUnmount(() => {
             @nodes-initialized="fit"
             @move-start="(event) => event.event !== undefined && (touched = true)"
             @node-drag-start="touched = true"
+            @pane-click="pinnedLink = null"
         >
             <Background pattern-color="var(--canvas-dot)" :gap="18" />
             <MiniMap
@@ -670,6 +740,14 @@ onBeforeUnmount(() => {
                 aria-label="Overview of the diagram"
                 class="minimap"
             />
+            <template #edge-group="edge">
+                <GroupEdge
+                    v-bind="edge"
+                    :state="linkState(edge)"
+                    @hover="hoveredLink = $event"
+                    @pick="pickLink"
+                />
+            </template>
             <template #node-cluster="{ data }">
                 <div class="cluster" :class="{ unlinked: ! data.linked }">
                     <template v-for="item in clusterSides" :key="item.side">
@@ -709,8 +787,8 @@ onBeforeUnmount(() => {
                     :class="{
                         focused: data.focused,
                         compact: data.compact,
-                        dimmed: hovered !== null && ! related.has(data.name),
-                        lit: hovered !== null && hovered !== data.name && related.has(data.name),
+                        dimmed: highlighting && ! related.has(data.name),
+                        lit: highlighting && hovered !== data.name && related.has(data.name),
                     }"
                     @mouseenter="hovered = data.name"
                     @mouseleave="hovered = null"
@@ -1072,6 +1150,10 @@ onBeforeUnmount(() => {
     opacity: 0;
 }
 
+.flat .relation-graph :deep(.relation-edge:not(.active, .faded)) {
+    opacity: 0.3;
+}
+
 .relation-graph :deep(.group-edge path.vue-flow__edge-path) {
     stroke: var(--muted);
     stroke-opacity: 0.55;
@@ -1082,15 +1164,13 @@ onBeforeUnmount(() => {
     opacity: 0.15;
 }
 
-.relation-graph :deep(.group-edge .vue-flow__edge-textbg) {
-    fill: var(--surface);
-    stroke: var(--border);
+.relation-graph :deep(.group-edge.active path.vue-flow__edge-path) {
+    stroke: var(--accent);
+    stroke-opacity: 0.8;
 }
 
-.relation-graph :deep(.group-edge .vue-flow__edge-text) {
-    fill: var(--text-2);
-    font-size: 11px;
-    font-weight: 600;
+.relation-graph :deep(.vue-flow__edge-labels) {
+    z-index: 1000;
 }
 
 .relation-graph :deep(.relation-edge.active) {

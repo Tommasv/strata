@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.10.4 – 2026-12-10
+
+- Relations: the number of keys on a line between two groups stays readable at any zoom and is drawn above the
+  groups. Pointing at it (tapping on a touch screen) highlights exactly those keys and the tables at both ends.
+- Relations: a Grouped / Ungrouped switch for all tables of a large schema, remembered in the browser. Ungrouped shows
+  every table in an alphabetical grid with faint lines that light up when you point at a table.
+
 ## 0.10.3 – 2026-12-10
 
 - Objects: editing a view, function, procedure, trigger or MariaDB event replaces it in place with
