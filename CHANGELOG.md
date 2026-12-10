@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The whole top bar takes the colour of the environment (green local, orange staging, red production) and stays
+  at the top while scrolling, so Safari tints the window in that colour. Without an environment it stays neutral.
+
 ## 0.10.0 – 2026-12-10
 
 - Relations of large schemas (over 24 tables): tables are grouped by their foreign keys, each group named by its

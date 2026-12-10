@@ -26,6 +26,9 @@
     --success: #30a46c;
     --success-soft: #e6f6ee;
     --success-text: #18794e;
+    --env-local-bar: #18794e;
+    --env-staging-bar: #ad5700;
+    --env-production-bar: #ce2c31;
     --canvas-dot: #dcdce1;
     --minimap-mask: rgb(240 240 243 / 0.7);
     --code-tag: #c2185b;
@@ -87,6 +90,9 @@
     --success: #3dd68c;
     --success-soft: #0f2e1f;
     --success-text: #4cc38a;
+    --env-local-bar: #13603d;
+    --env-staging-bar: #8a4600;
+    --env-production-bar: #a5242a;
     --canvas-dot: #26262c;
     --minimap-mask: rgb(10 10 12 / 0.65);
     --code-tag: #ff79b0;

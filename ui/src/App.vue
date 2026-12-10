@@ -236,6 +236,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 
 <style scoped>
 .topbar {
+    position: sticky;
+    top: 0;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -293,16 +295,36 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 }
 
 .topbar.env-local {
-    box-shadow: inset 0 3px 0 var(--success);
+    --env-bar: var(--env-local-bar);
 }
 
 .topbar.env-staging {
-    box-shadow: inset 0 3px 0 var(--warning);
+    --env-bar: var(--env-staging-bar);
 }
 
 .topbar.env-production {
-    box-shadow: inset 0 4px 0 var(--error);
-    background: color-mix(in srgb, var(--error) 7%, var(--surface));
+    --env-bar: var(--env-production-bar);
+}
+
+.topbar.env-local,
+.topbar.env-staging,
+.topbar.env-production {
+    --text: #fff;
+    --text-2: rgb(255 255 255 / 0.9);
+    --muted: rgb(255 255 255 / 0.78);
+    --faint: rgb(255 255 255 / 0.66);
+    --border: rgb(255 255 255 / 0.22);
+    --border-strong: rgb(255 255 255 / 0.4);
+    --surface: rgb(255 255 255 / 0.12);
+    --surface-2: rgb(255 255 255 / 0.12);
+    --subtle: rgb(255 255 255 / 0.16);
+    --hover: rgb(255 255 255 / 0.14);
+    --accent-soft: rgb(255 255 255 / 0.2);
+    --accent-text: #fff;
+    background: var(--env-bar);
+    border-bottom-color: rgb(0 0 0 / 0.18);
+    color: var(--text);
+    color-scheme: dark;
 }
 
 .user-link {
