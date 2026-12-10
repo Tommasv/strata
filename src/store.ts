@@ -3,6 +3,7 @@ import { createQueryStatsStore } from './queryStats/store.js'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { emptyLayout, renameInLayout, type SidebarLayout } from './sidebar.js'
+import type { TableView, TableViewState } from './tableViews.js'
 
 export type HistoryEntry = {
     id: number
@@ -183,6 +184,19 @@ const schema = `
         created_at TEXT NOT NULL,
         PRIMARY KEY (provider, subject)
     );
+    CREATE TABLE IF NOT EXISTS table_views (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        connection_id TEXT NOT NULL,
+        database_name TEXT NOT NULL,
+        table_name TEXT NOT NULL,
+        owner TEXT NOT NULL,
+        name TEXT NOT NULL,
+        shared INTEGER NOT NULL,
+        state TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS table_views_lookup ON table_views (connection_id, database_name, table_name);
     CREATE TABLE IF NOT EXISTS query_baselines (
         connection_id TEXT NOT NULL,
         database_name TEXT NOT NULL,
@@ -203,6 +217,32 @@ const mapHistory = (row: HistoryRow): HistoryEntry => ({
     rowCount: row.row_count,
     error: row.error,
     favorite: row.favorite === 1,
+})
+
+type TableViewRow = {
+    id: number
+    name: string
+    owner: string
+    shared: number
+    state: string
+    created_at: string
+    updated_at: string
+}
+
+export type TableViewPlace = {
+    connectionId: string
+    database: string
+    table: string
+}
+
+const mapTableView = (row: TableViewRow): TableView => ({
+    id: row.id,
+    name: row.name,
+    owner: row.owner,
+    shared: row.shared === 1,
+    state: JSON.parse(row.state) as TableViewState,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
 })
 
 const mapOperation = (row: OperationRow): Operation => ({
@@ -534,6 +574,51 @@ export const createStore = (path: string) => {
                 INSERT INTO sidebar_layouts (owner, connection_id, data, updated_at) VALUES (?, ?, ?, ?)
                 ON CONFLICT (owner, connection_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at
             `).run(owner, connectionId, JSON.stringify(layout), now())
+        },
+        tableViews: (place: TableViewPlace, owner: string): TableView[] => (db.prepare(`
+            SELECT * FROM table_views
+            WHERE connection_id = ? AND database_name = ? AND table_name = ? AND (owner = ? OR shared = 1)
+            ORDER BY name COLLATE NOCASE, id
+        `).all(place.connectionId, place.database, place.table, owner) as TableViewRow[]).map(mapTableView),
+        tableView: (place: TableViewPlace, id: number): TableView | null => {
+            const row = db.prepare(`
+                SELECT * FROM table_views WHERE id = ? AND connection_id = ? AND database_name = ? AND table_name = ?
+            `).get(id, place.connectionId, place.database, place.table) as TableViewRow | undefined
+
+            return row === undefined ? null : mapTableView(row)
+        },
+        hasTableViewNamed: (place: TableViewPlace, owner: string, name: string, except: number | null): boolean =>
+            db.prepare(`
+                SELECT 1 FROM table_views WHERE connection_id = ? AND database_name = ? AND table_name = ? AND owner = ?
+                    AND name = ? COLLATE NOCASE AND id IS NOT ?
+            `).get(place.connectionId, place.database, place.table, owner, name, except) !== undefined,
+        addTableView: (place: TableViewPlace, view: Pick<TableView, 'name' | 'owner' | 'shared' | 'state'>): number => {
+            const at = now()
+
+            return Number(db.prepare(`
+                INSERT INTO table_views (
+                    connection_id, database_name, table_name, owner, name, shared, state, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            `).run(place.connectionId, place.database, place.table, view.owner, view.name, view.shared ? 1 : 0,
+                JSON.stringify(view.state), at, at).lastInsertRowid)
+        },
+        updateTableView: (id: number, view: Pick<TableView, 'name' | 'shared' | 'state'>): void => {
+            db.prepare('UPDATE table_views SET name = ?, shared = ?, state = ?, updated_at = ? WHERE id = ?')
+                .run(view.name, view.shared ? 1 : 0, JSON.stringify(view.state), now(), id)
+        },
+        deleteTableView: (id: number): void => {
+            db.prepare('DELETE FROM table_views WHERE id = ?').run(id)
+        },
+        renameInTableViews: (connectionId: string, from: string, to: string | null): void => {
+            if (to === null) {
+                db.prepare('DELETE FROM table_views WHERE connection_id = ? AND database_name = ?')
+                    .run(connectionId, from)
+
+                return
+            }
+
+            db.prepare('UPDATE table_views SET database_name = ? WHERE connection_id = ? AND database_name = ?')
+                .run(to, connectionId, from)
         },
         renameInSidebars: (connectionId: string, from: string, to: string | null): void => {
             const rows = db.prepare('SELECT owner, data FROM sidebar_layouts WHERE connection_id = ?')

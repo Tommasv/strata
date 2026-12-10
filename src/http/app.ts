@@ -16,13 +16,13 @@ import {
     isSystemDatabase,
 } from '../access.js'
 import { createAccounts } from '../accounts.js'
-import { currentViewer, roleOf } from '../auth.js'
+import { currentViewer, isAdmin, roleOf } from '../auth.js'
 import { checkRewrite, measureQuery, type Measured } from '../advisor/trial.js'
 import { askClaude, type ChatTurn } from '../ai/assistant.js'
 import { buildContext } from '../ai/context.js'
 import type { Config, ConnectionConfig } from '../config.js'
 import type { Engine } from '../drivers/engine.js'
-import { InvalidRequestError, NotFoundError } from '../drivers/errors.js'
+import { ConflictError, InvalidRequestError, NotFoundError } from '../drivers/errors.js'
 import { createEngine } from '../drivers/index.js'
 import { isSqlFunction, SqlCall } from '../drivers/sqlCall.js'
 import {
@@ -75,6 +75,7 @@ import { markOpened, normalizeLayout } from '../sidebar.js'
 import { createQueryCollector } from '../queryStats/collector.js'
 import { parseSlowLog } from '../slowlog.js'
 import { createSnapshotService, NotFound, type SnapshotService } from '../snapshots.js'
+import { viewName, viewState, type TableView, type TableViewState } from '../tableViews.js'
 import type { Settings } from '../settings.js'
 import type { Store } from '../store.js'
 import type { TunnelPool } from '../tunnel.js'
@@ -918,6 +919,126 @@ export const createApp = (options: AppOptions): {
         }
     }
 
+    const viewPlace = (params: TableParams) => ({
+        connectionId: params.connection,
+        database: params.database,
+        table: params.table,
+    })
+
+    const presentView = (view: TableView) => ({
+        ...view,
+        mine: view.owner === sidebarOwner(),
+        editable: view.owner === sidebarOwner() || isAdmin(currentViewer()),
+    })
+
+    const checkedViewState = (value: unknown, columns: string[]): TableViewState => {
+        const state = viewState(value)
+        const known = new Set(columns)
+        const unknown = [
+            ...state.filters.map((filter) => filter.column),
+            ...state.sort === null ? [] : [state.sort],
+            ...state.hidden,
+        ].find((column) => ! known.has(column))
+
+        if (unknown !== undefined) {
+            throw new InvalidRequestError(`Unknown column ${unknown}`)
+        }
+
+        return state
+    }
+
+    const uniqueViewName = (params: TableParams, owner: string, value: unknown, except: number | null): string => {
+        const name = viewName(value)
+
+        if (store.hasTableViewNamed(viewPlace(params), owner, name, except)) {
+            throw new ConflictError(`You already have a view named ${name}`)
+        }
+
+        return name
+    }
+
+    const editableView = (params: TableParams & {
+        id: string
+    }): TableView => {
+        const view = store.tableView(viewPlace(params), Number(params.id))
+
+        if (view === null || (! view.shared && view.owner !== sidebarOwner())) {
+            throw new NotFoundError('The view does not exist')
+        }
+
+        if (! presentView(view).editable) {
+            throw new AccessError(`Only ${view.owner} or an admin can change the view ${view.name}`)
+        }
+
+        return view
+    }
+
+    app.get<{
+        Params: TableParams
+    }>('/api/c/:connection/db/:database/tables/:table/views', async (request) => {
+        await tableFor(request.params)
+
+        return store.tableViews(viewPlace(request.params), sidebarOwner()).map(presentView)
+    })
+
+    app.post<{
+        Params: TableParams
+        Body: {
+            name?: unknown
+            shared?: unknown
+            state?: unknown
+        }
+    }>('/api/c/:connection/db/:database/tables/:table/views', async (request) => {
+        const { structure } = await tableFor(request.params)
+        const body = request.body ?? {}
+        const name = uniqueViewName(request.params, sidebarOwner(), body.name, null)
+        const id = store.addTableView(viewPlace(request.params), {
+            name,
+            owner: sidebarOwner(),
+            shared: body.shared === true,
+            state: checkedViewState(body.state, structure.columns.map((column) => column.name)),
+        })
+
+        return presentView(store.tableView(viewPlace(request.params), id) as TableView)
+    })
+
+    app.put<{
+        Params: TableParams & {
+            id: string
+        }
+        Body: {
+            name?: unknown
+            shared?: unknown
+            state?: unknown
+        }
+    }>('/api/c/:connection/db/:database/tables/:table/views/:id', async (request) => {
+        const { structure } = await tableFor(request.params)
+        const view = editableView(request.params)
+        const body = request.body ?? {}
+        store.updateTableView(view.id, {
+            name: body.name === undefined ? view.name : uniqueViewName(request.params, view.owner, body.name, view.id),
+            shared: body.shared === undefined ? view.shared : body.shared === true,
+            state: body.state === undefined
+                ? view.state
+                : checkedViewState(body.state, structure.columns.map((column) => column.name)),
+        })
+
+        return presentView(store.tableView(viewPlace(request.params), view.id) as TableView)
+    })
+
+    app.delete<{
+        Params: TableParams & {
+            id: string
+        }
+    }>('/api/c/:connection/db/:database/tables/:table/views/:id', async (request) => {
+        await tableFor(request.params)
+        store.deleteTableView(editableView(request.params).id)
+
+        return {
+            ok: true,
+        }
+    })
+
     app.get<{
         Params: {
             connection: string
@@ -1591,6 +1712,7 @@ export const createApp = (options: AppOptions): {
         await snapshots.rename(engine, request.params.database, target,
             request.body?.confirmText)
         store.renameInSidebars(request.params.connection, request.params.database, target)
+        store.renameInTableViews(request.params.connection, request.params.database, target)
 
         return {
             name: target,
@@ -1624,6 +1746,7 @@ export const createApp = (options: AppOptions): {
 
         const sql = await client.dropDatabase(database)
         store.renameInSidebars(request.params.connection, database, null)
+        store.renameInTableViews(request.params.connection, database, null)
 
         return {
             sql,

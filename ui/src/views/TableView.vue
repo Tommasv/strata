@@ -32,6 +32,8 @@ import {
     base,
     get,
     post,
+    put,
+    remove,
     setDraft,
     waitForOperation,
     type CellValue,
@@ -52,6 +54,7 @@ import DatePicker from '../components/DatePicker.vue'
 import CellFilterMenu from '../components/CellFilterMenu.vue'
 import ColumnFilterPanel from '../components/ColumnFilterPanel.vue'
 import ColumnsMenu from '../components/ColumnsMenu.vue'
+import ViewsMenu from '../components/ViewsMenu.vue'
 import FloatingPanel, { type Anchor } from '../components/FloatingPanel.vue'
 import DangerDialog from '../components/DangerDialog.vue'
 import GenerateDialog from '../components/GenerateDialog.vue'
@@ -86,6 +89,16 @@ import { foreignLabels } from '../foreignLabels'
 import { bytes, cell, count } from '../format'
 import { formatRows, type CopyFormat } from '../rowCopy'
 import { engineOf, featuresOf } from '../state'
+import {
+    emptyState,
+    sameState,
+    shareQuery,
+    stateFromQuery,
+    stateQuery,
+    viewIdFromQuery,
+    type SavedView,
+    type ViewState,
+} from '../tableViews'
 
 const props = defineProps<{
     writable: boolean
@@ -715,6 +728,7 @@ const sortBy = async (column: string) => {
         direction.value = 'asc'
     }
 
+    await syncSortQuery()
     await reset()
 }
 
@@ -798,11 +812,11 @@ const commitFilters = async (next: Filter[], message: string | null) => {
     }
 
     await router.replace({
-        query: next.length === 0
-            ? {}
-            : {
-                filters: serialized,
-            },
+        query: stateQuery({
+            filters: next,
+            sort: sort.value,
+            direction: direction.value,
+        }, viewIdFromQuery(route.query)),
     })
 
     if (message !== null) {
@@ -918,6 +932,7 @@ const sortColumn = async (column: string, order: 'asc' | 'desc') => {
     popup.value = null
     sort.value = column
     direction.value = order
+    await syncSortQuery()
     await reset()
 }
 
@@ -1137,6 +1152,144 @@ const loadFilterLabels = async () => {
 const filtersFromRoute = (value: unknown): Filter[] => typeof value === 'string'
     ? resolvePresets(JSON.parse(value) as Filter[], new Date())
     : []
+
+const viewsRoot = `${root}/views`
+const views = ref<SavedView[]>([])
+const viewBusy = ref(false)
+const activeView = computed(() => views.value.find((view) => view.id === viewIdFromQuery(route.query)) ?? null)
+const currentState = computed((): ViewState => ({
+    filters: stateFromQuery(route.query, []).filters,
+    sort: sort.value,
+    direction: direction.value,
+    hidden: layout.hidden.value.filter((column) => structure.value?.columns.some((item) => item.name === column)),
+}))
+const viewModified = computed(() => activeView.value !== null
+    && ! sameState(activeView.value.state, currentState.value))
+
+const syncSortQuery = async () => {
+    await router.replace({
+        query: stateQuery({
+            ...currentState.value,
+            sort: sort.value,
+            direction: direction.value,
+        }, viewIdFromQuery(route.query)),
+    })
+}
+
+const loadViews = async () => {
+    try {
+        views.value = await get<SavedView[]>(viewsRoot)
+    } catch {
+        views.value = []
+    }
+}
+
+const applyView = async (view: SavedView | null) => {
+    const state = view === null ? emptyState() : view.state
+    const filtersChanged = JSON.stringify(state.filters) !== JSON.stringify(currentState.value.filters)
+    sort.value = state.sort
+    direction.value = state.direction
+    layout.hidden.value = state.hidden
+    whereOpen.value = false
+    await router.replace({
+        query: stateQuery(state, view?.id ?? null),
+    })
+
+    if (! filtersChanged) {
+        await reset()
+    }
+}
+
+const viewAction = async (work: () => Promise<SavedView | null>, message: string) => {
+    viewBusy.value = true
+
+    try {
+        const saved = await work()
+        await loadViews()
+
+        if (saved !== null && viewIdFromQuery(route.query) !== saved.id) {
+            await router.replace({
+                query: stateQuery(currentState.value, saved.id),
+            })
+        }
+
+        showToast({
+            tone: 'success',
+            message,
+            sql: null,
+            undo: null,
+        })
+    } catch (failure) {
+        showToast({
+            tone: 'error',
+            message: (failure as Error).message,
+            sql: null,
+            undo: null,
+        })
+    } finally {
+        viewBusy.value = false
+    }
+}
+
+const saveViewAs = (name: string, shared: boolean) => viewAction(() => post<SavedView>(viewsRoot, {
+    name,
+    shared,
+    state: currentState.value,
+}), `View ${name} saved`)
+
+const updateView = (view: SavedView) => viewAction(() => put<SavedView>(`${viewsRoot}/${view.id}`, {
+    state: currentState.value,
+}), `View ${view.name} updated`)
+
+const renameView = (view: SavedView, name: string) => viewAction(async () => {
+    await put<SavedView>(`${viewsRoot}/${view.id}`, {
+        name,
+    })
+
+    return null
+}, `View renamed to ${name}`)
+
+const shareView = (view: SavedView, shared: boolean) => viewAction(async () => {
+    await put<SavedView>(`${viewsRoot}/${view.id}`, {
+        shared,
+    })
+
+    return null
+}, shared ? `View ${view.name} is shared` : `View ${view.name} is private again`)
+
+const removeView = async (view: SavedView) => {
+    const answer = await askConfirmation({
+        title: `Delete the view ${view.name}?`,
+        message: view.shared
+            ? 'The view is shared, so it disappears for everyone. The data stays as it is.'
+            : 'Only the saved view is deleted. The data stays as it is.',
+        action: 'Delete view',
+    })
+
+    if (answer === null) {
+        return
+    }
+
+    await viewAction(async () => {
+        await remove(`${viewsRoot}/${view.id}`)
+
+        if (activeView.value?.id === view.id) {
+            await router.replace({
+                query: stateQuery(currentState.value, null),
+            })
+        }
+
+        return null
+    }, `View ${view.name} deleted`)
+}
+
+const copyViewLink = async () => {
+    const link = router.resolve({
+        path: route.path,
+        query: shareQuery(currentState.value, activeView.value?.id ?? null),
+    })
+    await copyText(new URL(link.href, window.location.href).href, 'Link copied')
+}
 
 const countExact = async () => {
     exactCount.value = (await post<{
@@ -2259,8 +2412,26 @@ watch([filters, foreignKeyByColumn], () => {
 onMounted(async () => {
     try {
         filters.value = filtersFromRoute(route.query.filters)
-        const [loaded] = await Promise.all([get<TableStructure>(root), load()])
+        const loaded = await get<TableStructure>(root)
+        const names = loaded.columns.map((column) => column.name)
+        const linked = stateFromQuery(route.query, names)
         structure.value = loaded
+        sort.value = linked.sort
+        direction.value = linked.direction
+
+        if (linked.hidden !== null) {
+            layout.hidden.value = linked.hidden
+            await router.replace({
+                query: stateQuery(linked, viewIdFromQuery(route.query)),
+            })
+        }
+
+        await Promise.all([load(), loadViews()])
+        const bare = route.query.filters === undefined && route.query.sort === undefined && linked.hidden === null
+
+        if (activeView.value !== null && bare) {
+            await applyView(activeView.value)
+        }
     } catch (failure) {
         error.value = (failure as Error).message
     }
@@ -2409,6 +2580,20 @@ onMounted(async () => {
                         <X class="icon-sm" />
                     </button>
                 </template>
+                <ViewsMenu
+                    v-if="page"
+                    :views="views"
+                    :active="activeView"
+                    :modified="viewModified"
+                    :busy="viewBusy"
+                    @apply="applyView"
+                    @save-as="saveViewAs"
+                    @update="updateView"
+                    @rename="renameView"
+                    @share="shareView"
+                    @remove="removeView"
+                    @copy-link="copyViewLink"
+                />
                 <ColumnsMenu
                     v-if="page"
                     :columns="layout.arranged.value"
