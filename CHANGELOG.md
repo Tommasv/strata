@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.1 – 2026-12-10
 
 - The whole top bar takes the colour of the environment (green local, orange staging, red production) and stays
   at the top while scrolling, so Safari tints the window in that colour. Without an environment it stays neutral.
