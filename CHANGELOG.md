@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.7.0 – 2026-12-10
+
+- Security: closed ways for read-only users to change data through the SQL read check. MariaDB executable comments
+  (`/*! … */`, `/*M! … */`), `INTO OUTFILE`/`DUMPFILE`, `GET_LOCK`, `LOAD_FILE` and stored functions run by the
+  advisor's `EXPLAIN` no longer pass as reads; PostgreSQL statements are sent one at a time, so a smuggled `COMMIT`
+  is refused, and quoted, nested-comment and `U&"…"` calls of blocked functions are recognised (also `query_to_xml`,
+  `ts_stat`, `pg_notify` and large objects); SQLite `VACUUM … INTO` is blocked across lines. MariaDB reads run in a
+  read-only session, the advisor and the collector explain queries read-only, and writers limited to some databases
+  can no longer reach another database through `CREATE OR REPLACE`, `CREATE INDEX … ON` or `CALL`.
+- Saved views in the table view: filters, sorting and hidden columns saved under a name, private or shared with
+  everyone who can open the connection (only the owner or an admin changes them), and a link that carries the whole
+  state. Sorting is kept in the URL.
+
 ## 0.6.0 – 2026-12-09
 
 - Friendlier filters in the table view: every filter is a chip above the table that opens for editing and has its own
