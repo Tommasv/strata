@@ -8,7 +8,7 @@ Everything Strata does, with the details of each feature. Back to the [README](.
 | New database | Create a database with a chosen collation and optionally import an SQL dump into it in one step |
 | Database actions | Duplicate, rename (saved states move along), anonymized copy, delete with a saved state first |
 | Deleting | Select tables to empty or delete (optionally without foreign key checks) and rows to delete in one transaction |
-| Selected rows | Copy as tab-separated text, CSV, JSON or INSERT statements (⌘C copies the selection or the current cell), set one column to the same value in all of them in one transaction |
+| Selected rows | Copy as tab-separated text, CSV, JSON or INSERT statements (⌘C copies the selection or the current cell), set one column to the same value in all of them in one transaction; select all rows matching the filters to set a value in or delete every one of them with one statement, after typing the table name |
 | Test data | Insert up to 10 000 made-up rows into a table: values follow column names and types (e-mails, names, phones, addresses, dates, enums, JSON), foreign keys point to existing rows and unique columns stay unique; a sample is shown before anything is inserted |
 | Schema comparison | Compare with another database or a saved state and get the ALTER statements as a migration |
 | Live queries | Watch what the application sends to the server for 10 minutes, grouped, with N+1 detection |

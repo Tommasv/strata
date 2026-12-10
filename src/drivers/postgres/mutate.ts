@@ -1,7 +1,8 @@
 import { ConflictError, InvalidRequestError } from '../errors.js'
+import { assertMatched, changedColumns } from '../filteredChange.js'
 import { valueSlot, type SqlFunction } from '../sqlCall.js'
-import type { Mutation, MutationResult, TableStructure } from '../types.js'
-import { tableNameOf } from './browse.js'
+import type { Filter, Mutation, MutationResult, TableStructure } from '../types.js'
+import { buildWhere, tableNameOf } from './browse.js'
 import { inTransaction, withConnection, type PgClient } from './client.js'
 import { formatSql, Placeholders, qualify, quote } from './sql.js'
 
@@ -167,5 +168,72 @@ export const insertRows = async (
         }
 
         return inserted
+    }))
+}
+
+const filteredCondition = (structure: TableStructure, filters: Filter[], placeholders: Placeholders): string => {
+    const where = buildWhere(filters, new Set(structure.columns.map((column) => column.name)), placeholders)
+
+    return where === '' ? '' : ` WHERE ${where}`
+}
+
+const buildFilteredChange = (
+    structure: TableStructure,
+    filters: Filter[],
+    values: Record<string, unknown> | null,
+): BuiltStatement => {
+    const names = changedColumns(structure, values)
+    checkColumns(structure, names)
+    const table = qualify(tableNameOf(structure.table))
+    const placeholders = new Placeholders()
+
+    if (values === null) {
+        return {
+            sql: `DELETE FROM ${table}${filteredCondition(structure, filters, placeholders)}`,
+            values: placeholders.values,
+        }
+    }
+
+    const assignments = names.map((name) => `${quote(name)} = ${valueSlot(values[name], calls,
+        () => placeholders.add(values[name]))}`)
+
+    return {
+        sql: `UPDATE ${table} SET ${assignments.join(', ')}${filteredCondition(structure, filters, placeholders)}`,
+        values: placeholders.values,
+    }
+}
+
+export const previewFilteredChange = (
+    structure: TableStructure,
+    filters: Filter[],
+    values: Record<string, unknown> | null,
+): string => {
+    const built = buildFilteredChange(structure, filters, values)
+
+    return formatSql(built.sql, built.values)
+}
+
+export const changeFilteredRows = async (
+    client: PgClient,
+    database: string,
+    structure: TableStructure,
+    filters: Filter[],
+    values: Record<string, unknown> | null,
+    expected: number,
+): Promise<number> => {
+    const built = buildFilteredChange(structure, filters, values)
+    const placeholders = new Placeholders()
+    const lock = `SELECT count(*) AS total FROM (SELECT 1 FROM ${qualify(tableNameOf(structure.table))}`
+        + `${filteredCondition(structure, filters, placeholders)} FOR UPDATE) AS locked`
+
+    return withConnection(client, database, (connection) => inTransaction(connection, 'BEGIN', async () => {
+        const locked = await connection.query<{
+            total: string
+        }>(lock, placeholders.values)
+        assertMatched(Number(locked.rows[0].total), expected)
+        const result = await connection.query(built.sql, built.values)
+        assertMatched(result.rowCount ?? 0, expected)
+
+        return expected
     }))
 }

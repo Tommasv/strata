@@ -13,7 +13,7 @@ import { createDatabase, changeRows, dropDatabase, dropDatabaseSql, listCollatio
 import { advise, dropIndex, tryIndex } from './explain.js'
 import { catalog, databaseExists, describeTable, listColumns, listDatabases, listTables, relations }
     from './introspect.js'
-import { applyMutation, insertRows, previewMutation } from './mutate.js'
+import { applyMutation, changeFilteredRows, insertRows, previewFilteredChange, previewMutation } from './mutate.js'
 import { createPostgresLive } from './live.js'
 import { createPostgresSlowLog } from './slow.js'
 import { serverOverview } from './overview.js'
@@ -74,6 +74,10 @@ export const createPostgresEngine = (config: ConnectionConfig): PostgresEngine =
             insertRows(client, database, structure, columns, rows, ignore),
         previewRowChanges: (_database, structure, keys, values) => previewRowChanges(structure, keys, values),
         changeRows: (database, structure, keys, values) => changeRows(client, database, structure, keys, values),
+        previewFilteredChange: (_database, structure, filters, values) => previewFilteredChange(structure, filters,
+            values),
+        changeFilteredRows: (database, structure, filters, values, expected) => changeFilteredRows(client, database,
+            structure, filters, values, expected),
         planTables: (database, names, action, ignoreForeignKeys) => planTables(client, database, names, action,
             ignoreForeignKeys),
         runTablePlan: (database, plan) => runTablePlan(client, database, plan),

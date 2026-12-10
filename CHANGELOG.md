@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Changes to all rows matching the filters: after selecting the whole page, "Select all rows matching the filters"
+  extends the selection beyond the page, and Set value or Delete then run one `UPDATE`/`DELETE … WHERE` built from
+  the filters with bound values. The dialog shows the SQL, the number of rows and the tables a delete cascades to,
+  asks to type the table name, and nothing changes if the number of matching rows differs from the preview.
+  Read-only users and databases outside the writable list are refused as before.
+
 ## 0.7.0 – 2026-12-10
 
 - Security: closed ways for read-only users to change data through the SQL read check. MariaDB executable comments

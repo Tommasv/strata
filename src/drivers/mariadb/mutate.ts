@@ -2,9 +2,11 @@ import type { ResultSetHeader } from 'mysql2'
 import { format, type SqlValue } from 'mysql2'
 import { qualified, quoteIdentifier } from '../../sql.js'
 import { ConflictError, InvalidRequestError } from '../errors.js'
+import { assertMatched, changedColumns } from '../filteredChange.js'
 import { boundValues, valueSlot, type SqlFunction } from '../sqlCall.js'
-import type { Mutation, MutationResult, TableStructure } from '../types.js'
-import { withConnection, type Client } from './client.js'
+import type { Filter, Mutation, MutationResult, TableStructure } from '../types.js'
+import { buildWhere } from './browse.js'
+import { select, withConnection, type Client } from './client.js'
 
 export { ConflictError }
 export type { Mutation, MutationResult }
@@ -175,6 +177,91 @@ export const insertRows = async (
             await connection.commit()
 
             return inserted
+        } catch (error) {
+            await connection.rollback()
+            throw error
+        }
+    })
+}
+
+const buildFilteredChange = (
+    database: string,
+    structure: TableStructure,
+    filters: Filter[],
+    values: Record<string, unknown> | null,
+): {
+    sql: string
+    values: unknown[]
+    lock: string
+    lockValues: unknown[]
+} => {
+    const names = changedColumns(structure, values)
+    checkColumns(structure, names)
+    const table = qualified(database, structure.table.name)
+    const where = buildWhere(filters, new Set(structure.columns.map((column) => column.name)))
+    const condition = where.sql === '' ? '' : ` WHERE ${where.sql}`
+    const lock = `SELECT COUNT(*) AS total FROM ${table}${condition} FOR UPDATE`
+
+    if (values === null) {
+        return {
+            sql: `DELETE FROM ${table}${condition}`,
+            values: where.values,
+            lock,
+            lockValues: where.values,
+        }
+    }
+
+    return {
+        sql: `UPDATE ${table} SET ${names.map((name) => `${quoteIdentifier(name)} = ${slot(values[name])}`)
+            .join(', ')}${condition}`,
+        values: [
+            ...boundValues(names.map((name) => values[name])),
+            ...where.values,
+        ],
+        lock,
+        lockValues: where.values,
+    }
+}
+
+export const previewFilteredChange = (
+    database: string,
+    structure: TableStructure,
+    filters: Filter[],
+    values: Record<string, unknown> | null,
+): string => {
+    const built = buildFilteredChange(database, structure, filters, values)
+
+    return format(built.sql, built.values as SqlValue[])
+}
+
+export const changeFilteredRows = async (
+    client: Client,
+    database: string,
+    structure: TableStructure,
+    filters: Filter[],
+    values: Record<string, unknown> | null,
+    expected: number,
+): Promise<number> => {
+    const built = buildFilteredChange(database, structure, filters, values)
+
+    return withConnection(client, async (connection) => {
+        await connection.beginTransaction()
+
+        try {
+            const locked = await select<{
+                total: string
+            }>(connection, built.lock, built.lockValues)
+            const matched = Number(locked[0].total)
+            assertMatched(matched, expected)
+            const [result] = await connection.query<ResultSetHeader>(built.sql, built.values)
+
+            if (values === null) {
+                assertMatched(result.affectedRows, expected)
+            }
+
+            await connection.commit()
+
+            return matched
         } catch (error) {
             await connection.rollback()
             throw error

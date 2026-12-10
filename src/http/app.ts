@@ -110,6 +110,20 @@ const mutationValues = (values: Record<string, unknown>, functions: Record<strin
     return result
 }
 
+const plainValues = (value: unknown): Record<string, unknown> => {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+        throw new InvalidRequestError('values must be an object')
+    }
+
+    for (const [name, item] of Object.entries(value)) {
+        if (item !== null && ! ['string', 'number', 'boolean'].includes(typeof item)) {
+            throw new InvalidRequestError(`The value of ${name} must be text, a number or null`)
+        }
+    }
+
+    return value as Record<string, unknown>
+}
+
 const shortenBinary = (sql: string): string => sql.replace(/(X'|'\\x)([0-9a-f]{64})([0-9a-f]+)'(::bytea)?/g,
     (_match, prefix: string, head: string, rest: string, cast: string | undefined) =>
         `${prefix}${head}…'${cast ?? ''} /* ${(head.length + rest.length) / 2} bytes */`)
@@ -682,6 +696,53 @@ export const createApp = (options: AppOptions): {
 
             return {
                 updated: await client.changeRows(request.params.database, structure, keys, values),
+            }
+        },
+    )
+
+    app.post<{
+        Params: TableParams
+        Body: {
+            action?: unknown
+            filters?: unknown
+            values?: unknown
+            preview?: boolean
+            expected?: unknown
+            confirmText?: string
+        }
+    }>(
+        '/api/c/:connection/db/:database/tables/:table/change-matching',
+        async (request) => {
+            const { client, structure } = await tableFor(request.params)
+            assertWritable(client.config, request.params.database)
+            const body = request.body ?? {}
+
+            if (body.action !== 'update' && body.action !== 'delete') {
+                throw new InvalidRequestError('action must be update or delete')
+            }
+
+            const filters = filtersFrom(body.filters)
+            const values = body.action === 'delete' ? null : plainValues(body.values)
+            const sql = client.previewFilteredChange(request.params.database, structure, filters, values)
+
+            if (body.preview === true) {
+                return {
+                    sql: shortenBinary(sql),
+                    count: await client.countRows(request.params.database, structure, filters,
+                        config.queryTimeoutSeconds),
+                }
+            }
+
+            if (typeof body.expected !== 'number' || ! Number.isSafeInteger(body.expected) || body.expected < 0) {
+                throw new InvalidRequestError('expected must be the row count from the preview')
+            }
+
+            assertTypedConfirmation(request.params.table, body.confirmText, `This ${body.action === 'delete'
+                ? 'deletes' : 'changes'} ${body.expected} rows of ${request.params.table}`)
+
+            return {
+                changed: await client.changeFilteredRows(request.params.database, structure, filters, values,
+                    body.expected),
             }
         },
     )

@@ -164,14 +164,71 @@ const exportUrl = (format: string) => `${root}/export?format=${format}&filters=$
 const checked = ref(new Set<number>())
 const allChecked = computed(() => (page.value?.rows.length ?? 0) > 0
     && checked.value.size === page.value?.rows.length)
+const loadedFilters = ref<Filter[]>([])
+const allMatching = ref(false)
+const matchingCount = ref<number | null>(null)
+const morePages = computed(() => page.value !== null
+    && (page.value.hasMore || offset.value > 0 || cursors.value.length > 1))
+const selectedCount = computed(() => allMatching.value ? matchingCount.value : checked.value.size)
+const rowsLabel = (total: number | null): string => total === null
+    ? 'all matching rows'
+    : `${count(total)} ${total === 1 ? 'row' : 'rows'}`
 const rowDeletion = ref<{
     keys: Array<Record<string, CellValue>>
+    matching: boolean
+    count: number | null
     statements: string[] | null
     busy: boolean
     error: string | null
 } | null>(null)
 
+const selectAllMatching = async () => {
+    allMatching.value = true
+    matchingCount.value = null
+
+    try {
+        matchingCount.value = (await post<{
+            count: number
+        }>(`${root}/count`, {
+            filters: loadedFilters.value,
+        })).count
+    } catch (failure) {
+        allMatching.value = false
+        showToast({
+            tone: 'error',
+            message: `Counting the matching rows failed: ${(failure as Error).message}`,
+            sql: null,
+            undo: null,
+        })
+    }
+}
+
+const matchingMessage = (verb: string, nothing: string): string => (loadedFilters.value.length === 0
+    ? `There are no filters: every row of the table is ${verb}`
+    : `Every row matching the current filters is ${verb}`)
+    + ` in one transaction. If the number of matching rows has changed by then, nothing is ${nothing}.`
+
+const cascadedTables = computed(() => [...new Set((structure.value?.referencedBy ?? [])
+    .filter((key) => ! key.inferred && key.onDelete.toUpperCase() === 'CASCADE').map((key) => key.table))])
+const cascadeNote = computed(() => cascadedTables.value.length === 0
+    ? ''
+    : ` Rows of ${cascadedTables.value.join(', ')} that reference them are deleted too (ON DELETE CASCADE).`)
+
+const clearSelection = () => {
+    checked.value = new Set()
+    allMatching.value = false
+}
+
+const matchingRequest = (action: 'update' | 'delete', values: Record<string, unknown> | null = null) => ({
+    action,
+    filters: loadedFilters.value,
+    ...values === null ? {} : {
+        values,
+    },
+})
+
 const toggleRow = (index: number) => {
+    allMatching.value = false
     const next = new Set(checked.value)
 
     if (next.has(index)) {
@@ -184,6 +241,7 @@ const toggleRow = (index: number) => {
 }
 
 const toggleAllRows = () => {
+    allMatching.value = false
     checked.value = allChecked.value ? new Set() : new Set((page.value?.rows ?? []).map((_, index) => index))
 }
 
@@ -299,6 +357,8 @@ const bulk = ref<{
     column: string
     value: string
     isNull: boolean
+    matching: boolean
+    count: number | null
     statements: string[] | null
     busy: boolean
     error: string | null
@@ -310,11 +370,13 @@ const bulkNullable = computed(() => bulkColumns.value.find((column) => column.na
 const bulkCode = computed(() => statementPreview(bulk.value?.statements))
 let bulkTimer: ReturnType<typeof setTimeout> | null = null
 
+const bulkValues = () => ({
+    [bulk.value?.column ?? '']: bulk.value?.isNull === true ? null : bulk.value?.value ?? '',
+})
+
 const bulkRequest = () => ({
     keys: checkedRows().map((row) => keyOf(row)),
-    values: {
-        [bulk.value?.column ?? '']: bulk.value?.isNull === true ? null : bulk.value?.value ?? '',
-    },
+    values: bulkValues(),
 })
 
 const previewBulk = () => {
@@ -330,13 +392,26 @@ const previewBulk = () => {
         }
 
         try {
-            const preview = await post<{
-                statements: string[]
-            }>(`${root}/update-rows`, {
-                ...bulkRequest(),
-                preview: true,
-            })
-            current.statements = preview.statements
+            if (current.matching) {
+                const preview = await post<{
+                    sql: string
+                    count: number
+                }>(`${root}/change-matching`, {
+                    ...matchingRequest('update', bulkValues()),
+                    preview: true,
+                })
+                current.statements = [preview.sql]
+                current.count = preview.count
+            } else {
+                const preview = await post<{
+                    statements: string[]
+                }>(`${root}/update-rows`, {
+                    ...bulkRequest(),
+                    preview: true,
+                })
+                current.statements = preview.statements
+            }
+
             current.error = null
         } catch (failure) {
             current.error = (failure as Error).message
@@ -355,6 +430,8 @@ const askBulkUpdate = () => {
         column: first.name,
         value: '',
         isNull: false,
+        matching: allMatching.value,
+        count: allMatching.value ? matchingCount.value : checked.value.size,
         statements: null,
         busy: false,
         error: null,
@@ -368,7 +445,7 @@ watch(() => bulk.value === null ? null : `${bulk.value.column}\u0000${bulk.value
         }
     })
 
-const confirmBulk = async () => {
+const confirmBulk = async (typed: string) => {
     const current = bulk.value
 
     if (current === null) {
@@ -379,18 +456,27 @@ const confirmBulk = async () => {
     current.error = null
 
     try {
-        const result = await post<{
-            updated: number
-        }>(`${root}/update-rows`, {
-            ...bulkRequest(),
-            confirmed: true,
-        })
+        const updated = current.matching
+            ? (await post<{
+                changed: number
+            }>(`${root}/change-matching`, {
+                ...matchingRequest('update', bulkValues()),
+                expected: current.count,
+                confirmText: typed,
+            })).changed
+            : (await post<{
+                updated: number
+            }>(`${root}/update-rows`, {
+                ...bulkRequest(),
+                confirmed: true,
+            })).updated
         bulk.value = null
         closeDetail()
+        exactCount.value = null
         await load()
         showToast({
             tone: 'success',
-            message: `Updated ${current.column} in ${result.updated} ${result.updated === 1 ? 'row' : 'rows'}`,
+            message: `Updated ${current.column} in ${rowsLabel(updated)}`,
             sql: null,
             undo: null,
         })
@@ -514,16 +600,37 @@ const onGridKey = async (event: KeyboardEvent) => {
 }
 
 const askDeleteRows = async () => {
-    const keys = [...checked.value].sort((a, b) => a - b)
-        .map((index) => keyOf((page.value as RowsPage).rows[index]))
+    const matching = allMatching.value
+    const keys = matching
+        ? []
+        : [...checked.value].sort((a, b) => a - b).map((index) => keyOf((page.value as RowsPage).rows[index]))
     rowDeletion.value = {
         keys,
+        matching,
+        count: matching ? matchingCount.value : keys.length,
         statements: null,
         busy: false,
         error: null,
     }
 
     try {
+        if (matching) {
+            const preview = await post<{
+                sql: string
+                count: number
+            }>(`${root}/change-matching`, {
+                ...matchingRequest('delete'),
+                preview: true,
+            })
+
+            if (rowDeletion.value !== null) {
+                rowDeletion.value.statements = [preview.sql]
+                rowDeletion.value.count = preview.count
+            }
+
+            return
+        }
+
         const preview = await post<{
             statements: string[]
         }>(`${root}/delete-rows`, {
@@ -541,7 +648,7 @@ const askDeleteRows = async () => {
     }
 }
 
-const confirmDeleteRows = async () => {
+const confirmDeleteRows = async (typed: string) => {
     const current = rowDeletion.value
 
     if (current === null) {
@@ -552,18 +659,27 @@ const confirmDeleteRows = async () => {
     current.error = null
 
     try {
-        const result = await post<{
-            deleted: number
-        }>(`${root}/delete-rows`, {
-            keys: current.keys,
-            confirmed: true,
-        })
+        const deleted = current.matching
+            ? (await post<{
+                changed: number
+            }>(`${root}/change-matching`, {
+                ...matchingRequest('delete'),
+                expected: current.count,
+                confirmText: typed,
+            })).changed
+            : (await post<{
+                deleted: number
+            }>(`${root}/delete-rows`, {
+                keys: current.keys,
+                confirmed: true,
+            })).deleted
         rowDeletion.value = null
         closeDetail()
+        exactCount.value = null
         await load()
         showToast({
             tone: 'success',
-            message: `Deleted ${result.deleted} ${result.deleted === 1 ? 'row' : 'rows'}`,
+            message: `Deleted ${rowsLabel(deleted)}`,
             sql: null,
             undo: null,
         })
@@ -576,11 +692,13 @@ const confirmDeleteRows = async () => {
 const load = async () => {
     busy.value = true
     error.value = null
-    checked.value = new Set()
+    clearSelection()
+    loadedFilters.value = JSON.parse(JSON.stringify(filters.value.filter((filter) => filter.column !== ''))) as
+        Filter[]
 
     try {
         page.value = await post<RowsPage>(`${root}/rows`, {
-            filters: filters.value.filter((filter) => filter.column !== ''),
+            filters: loadedFilters.value,
             sort: sort.value,
             direction: direction.value,
             limit: limit.value,
@@ -2544,8 +2662,12 @@ onMounted(async () => {
                 </button>
                 <span class="spacer" />
                 <template v-if="checked.size > 0">
-                    <span class="selection">{{ checked.size }} selected</span>
-                    <div class="copy-wrap">
+                    <span class="selection">
+                        {{ allMatching
+                            ? matchingCount === null ? 'All matching selected' : `${count(matchingCount)} selected`
+                            : `${checked.size} selected` }}
+                    </span>
+                    <div v-if="! allMatching" class="copy-wrap">
                         <button type="button" class="btn" @click="copyMenu = ! copyMenu">
                             <ClipboardCopy class="icon-sm" />Copy<ChevronDown class="icon-sm" />
                         </button>
@@ -2569,13 +2691,13 @@ onMounted(async () => {
                         <PenLine class="icon-sm" />Set value
                     </button>
                     <button v-if="canEdit" type="button" class="btn danger" @click="askDeleteRows">
-                        <Trash2 class="icon-sm" />Delete {{ checked.size === 1 ? 'row' : `${checked.size} rows` }}
+                        <Trash2 class="icon-sm" />Delete {{ selectedCount === 1 ? 'row' : rowsLabel(selectedCount) }}
                     </button>
                     <button
                         type="button"
                         class="btn ghost icon-only"
                         title="Clear the selection"
-                        @click="checked = new Set()"
+                        @click="clearSelection"
                     >
                         <X class="icon-sm" />
                     </button>
@@ -2644,6 +2766,31 @@ onMounted(async () => {
                     </div>
                 </div>
             </form>
+
+            <div v-if="canEdit && allChecked && morePages" class="select-all-bar" role="status">
+                <template v-if="allMatching">
+                    <span>
+                        <template v-if="matchingCount === null">Counting the matching rows…</template>
+                        <template v-else-if="loadedFilters.length === 0">
+                            All <strong>{{ rowsLabel(matchingCount) }}</strong> of the table are selected.
+                        </template>
+                        <template v-else>
+                            All <strong>{{ rowsLabel(matchingCount) }}</strong> matching the filters are selected.
+                        </template>
+                    </span>
+                    <button type="button" class="btn ghost link-btn" @click="clearSelection">Clear selection</button>
+                </template>
+                <template v-else>
+                    <span>All {{ checked.size }} rows on this page are selected.</span>
+                    <button type="button" class="btn ghost link-btn" @click="selectAllMatching">
+                        {{ loadedFilters.length === 0
+                            ? 'Select all rows of the table'
+                            : exactCount === null
+                                ? 'Select all rows matching the filters'
+                                : `Select all ${count(exactCount)} matching rows` }}
+                    </button>
+                </template>
+            </div>
 
             <div class="split">
                 <div class="card grid-card">
@@ -3386,13 +3533,15 @@ onMounted(async () => {
         </Transition>
         <DangerDialog
             v-if="rowDeletion"
-            :title="rowDeletion.keys.length === 1
+            :title="rowDeletion.count === 1
                 ? `Delete a row from ${table}`
-                : `Delete ${rowDeletion.keys.length} rows from ${table}`"
-            message="The rows are removed in one transaction; if any of them fails, nothing is deleted."
+                : `Delete ${rowsLabel(rowDeletion.count)} from ${table}`"
+            :message="(rowDeletion.matching
+                ? matchingMessage('removed', 'deleted')
+                : 'The rows are removed in one transaction; if any of them fails, nothing is deleted.') + cascadeNote"
             :code="shownStatements"
-            :expected="null"
-            :action="rowDeletion.keys.length === 1 ? 'Delete row' : `Delete ${rowDeletion.keys.length} rows`"
+            :expected="rowDeletion.matching ? table : null"
+            :action="rowDeletion.count === 1 ? 'Delete row' : `Delete ${rowsLabel(rowDeletion.count)}`"
             :busy="rowDeletion.busy"
             :error="rowDeletion.error"
             @confirm="confirmDeleteRows"
@@ -3408,11 +3557,13 @@ onMounted(async () => {
         <DangerDialog
             v-if="bulk"
             kind="change"
-            :title="`Set a value in ${checked.size} ${checked.size === 1 ? 'row' : 'rows'} of ${table}`"
-            message="The selected rows get the same value in one transaction; if any of them fails, nothing changes."
+            :title="`Set a value in ${rowsLabel(bulk.count)} of ${table}`"
+            :message="bulk.matching
+                ? matchingMessage('changed', 'changed')
+                : 'The selected rows get the same value in one transaction; if any of them fails, nothing changes.'"
             :code="bulkCode"
-            :expected="null"
-            :action="`Update ${checked.size} ${checked.size === 1 ? 'row' : 'rows'}`"
+            :expected="bulk.matching ? table : null"
+            :action="`Update ${rowsLabel(bulk.count)}`"
             :busy="bulk.busy"
             :error="bulk.error"
             @confirm="confirmBulk"
@@ -4039,6 +4190,26 @@ th.filtered {
 
 .data-table.cells tbody tr.checked td {
     background: var(--accent-soft);
+}
+
+.select-all-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 4px 8px;
+    padding: 7px 12px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--accent-soft);
+    color: var(--text);
+    font-size: 13px;
+}
+
+.select-all-bar .link-btn {
+    padding: 2px 6px;
+    color: var(--accent-text);
+    font-weight: 600;
 }
 
 .selection {

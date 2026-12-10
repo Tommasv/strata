@@ -181,6 +181,10 @@ export type Engine = {
         values: Record<string, unknown> | null) => string[]
     changeRows: (database: string, structure: TableStructure, keys: Array<Record<string, unknown>>,
         values: Record<string, unknown> | null) => Promise<number>
+    previewFilteredChange: (database: string, structure: TableStructure, filters: Filter[],
+        values: Record<string, unknown> | null) => string
+    changeFilteredRows: (database: string, structure: TableStructure, filters: Filter[],
+        values: Record<string, unknown> | null, expected: number) => Promise<number>
     planTables: (database: string, names: string[], action: TableAction, ignoreForeignKeys: boolean)
     => Promise<TablePlan>
     runTablePlan: (database: string, plan: TablePlan) => Promise<void>

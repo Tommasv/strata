@@ -18,7 +18,7 @@ import { advise } from './explain.js'
 import { databaseExists, describeTable, listColumns, listDatabases, listTables, relations } from './introspect.js'
 import { createMariadbLive } from './live.js'
 import { createMariadbSlowLog } from './slow.js'
-import { applyMutation, insertRows, previewMutation } from './mutate.js'
+import { applyMutation, changeFilteredRows, insertRows, previewFilteredChange, previewMutation } from './mutate.js'
 import { diffRows } from './row-diff.js'
 import { diffSchemas } from './schema-diff.js'
 import { catalog, serverOverview } from './overview.js'
@@ -173,6 +173,10 @@ export const createMariadbEngine = (config: ConnectionConfig): MariadbEngine => 
             insertRows(client, database, structure, columns, rows, ignore),
         previewRowChanges: (database, structure, keys, values) => previewRowChanges(database, structure, keys, values),
         changeRows: (database, structure, keys, values) => changeRows(client, database, structure, keys, values),
+        previewFilteredChange: (database, structure, filters, values) => previewFilteredChange(database, structure,
+            filters, values),
+        changeFilteredRows: (database, structure, filters, values, expected) => changeFilteredRows(client, database,
+            structure, filters, values, expected),
         planTables: (database, names, action, ignoreForeignKeys) => planTables(client, database, names, action,
             ignoreForeignKeys),
         runTablePlan: (_database, plan) => runTablePlan(client, plan),

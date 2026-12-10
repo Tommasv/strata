@@ -1,7 +1,9 @@
 import { ConflictError, InvalidRequestError } from '../errors.js'
+import { assertMatched, changedColumns } from '../filteredChange.js'
 import { boundValues, valueSlot, type SqlFunction } from '../sqlCall.js'
-import type { Mutation, MutationResult, TableStructure } from '../types.js'
-import { bindable, inTransaction, type SqliteClient } from './client.js'
+import type { Filter, Mutation, MutationResult, TableStructure } from '../types.js'
+import { buildWhere } from './browse.js'
+import { all, bindable, inTransaction, type SqliteClient } from './client.js'
 import { formatSql, quote } from './sql.js'
 
 export const maxChangedRows = 1000
@@ -200,4 +202,72 @@ export const changeRows = (
 
     return inTransaction(client.open(database), () => statements
         .reduce((changed, statement) => changed + run(client, database, statement).changes, 0))
+}
+
+const buildFilteredChange = (
+    structure: TableStructure,
+    filters: Filter[],
+    values: Record<string, unknown> | null,
+): BuiltStatement & {
+    count: BuiltStatement
+} => {
+    const names = changedColumns(structure, values)
+    checkColumns(structure, names)
+    const table = quote(structure.table.name)
+    const whereValues: unknown[] = []
+    const where = buildWhere(filters, new Set(structure.columns.map((column) => column.name)), whereValues)
+    const condition = where === '' ? '' : ` WHERE ${where}`
+    const count = {
+        sql: `SELECT count(*) AS total FROM ${table}${condition}`,
+        values: whereValues,
+    }
+
+    if (values === null) {
+        return {
+            sql: `DELETE FROM ${table}${condition}`,
+            values: whereValues,
+            count,
+        }
+    }
+
+    return {
+        sql: `UPDATE ${table} SET ${names.map((name) => `${quote(name)} = ${slot(values[name])}`).join(', ')}`
+            + condition,
+        values: [
+            ...boundValues(names.map((name) => values[name])),
+            ...whereValues,
+        ],
+        count,
+    }
+}
+
+export const previewFilteredChange = (
+    structure: TableStructure,
+    filters: Filter[],
+    values: Record<string, unknown> | null,
+): string => {
+    const built = buildFilteredChange(structure, filters, values)
+
+    return formatSql(built.sql, built.values)
+}
+
+export const changeFilteredRows = (
+    client: SqliteClient,
+    database: string,
+    structure: TableStructure,
+    filters: Filter[],
+    values: Record<string, unknown> | null,
+    expected: number,
+): number => {
+    const built = buildFilteredChange(structure, filters, values)
+    const connection = client.open(database)
+
+    return inTransaction(connection, () => {
+        assertMatched(Number(all<{
+            total: number
+        }>(connection, built.count.sql, built.count.values)[0].total), expected)
+        assertMatched(run(client, database, built).changes, expected)
+
+        return expected
+    })
 }

@@ -10,7 +10,15 @@ import { diffRows, diffSchemas } from './diff.js'
 import { advise } from './explain.js'
 import { catalog, databaseExists, describeTable, listColumns, listDatabases, listTables, relations }
     from './introspect.js'
-import { applyMutation, changeRows, insertRows, previewMutation, previewRowChanges } from './mutate.js'
+import {
+    applyMutation,
+    changeFilteredRows,
+    changeRows,
+    insertRows,
+    previewFilteredChange,
+    previewMutation,
+    previewRowChanges,
+} from './mutate.js'
 import { runSqliteBatch } from './query.js'
 import { literal, quote } from './sql.js'
 import { runMaintenance, sqliteMaintenance } from './maintenance.js'
@@ -154,6 +162,10 @@ export const createSqliteEngine = (config: ConnectionConfig, dataDir: string): S
         previewRowChanges: (_database, structure, keys, values) => previewRowChanges(structure, keys, values),
         changeRows: async (database, structure, keys, values) => changeRows(client, database, structure, keys,
             values),
+        previewFilteredChange: (_database, structure, filters, values) => previewFilteredChange(structure, filters,
+            values),
+        changeFilteredRows: async (database, structure, filters, values, expected) => changeFilteredRows(client,
+            database, structure, filters, values, expected),
         planTables: async (database, names, action, ignoreForeignKeys) => planTables(client, database, names,
             action, ignoreForeignKeys),
         runTablePlan: async (database, plan) => runStatements(client, database, plan.statements),
