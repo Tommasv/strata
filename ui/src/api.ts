@@ -528,7 +528,8 @@ export type DbObject = {
     schema: string | null
     table: string | null
     detail: string
-    sql: string
+    sql: string | null
+    hiddenBecause: string | null
     dropSql: string
 }
 

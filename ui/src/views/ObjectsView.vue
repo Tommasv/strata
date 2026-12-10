@@ -2,9 +2,11 @@
 import {
     Blocks,
     ChevronDown,
+    CircleAlert,
     Clock,
     CodeXml,
     Eye,
+    EyeOff,
     Pencil,
     Plus,
     Search,
@@ -55,6 +57,8 @@ const icons = {
 
 const kinds = ref<ObjectKind[]>([])
 const objects = ref<DbObject[] | null>(null)
+const notes = ref<string[]>([])
+const loadFailed = ref(false)
 const schema = ref<Record<string, string[]>>({})
 const filter = ref('')
 const selectedId = ref<string | null>(null)
@@ -114,9 +118,12 @@ const load = async (select: string | null = selectedId.value) => {
         const response = await get<{
             kinds: ObjectKind[]
             objects: DbObject[]
+            notes: string[]
         }>(`${root}/objects`)
         kinds.value = response.kinds
         objects.value = response.objects
+        notes.value = response.notes
+        loadFailed.value = false
 
         const first = response.kinds.flatMap((kind) => response.objects.filter((item) => item.kind === kind))[0]
 
@@ -124,6 +131,7 @@ const load = async (select: string | null = selectedId.value) => {
             ? select
             : first === undefined ? null : idOf(first)
     } catch (failure) {
+        loadFailed.value = objects.value === null
         error.value = (failure as Error).message
     }
 }
@@ -148,7 +156,7 @@ const startCreate = (kind: ObjectKind) => {
 }
 
 const startEdit = () => {
-    if (selected.value === null) {
+    if (selected.value === null || selected.value.sql === null) {
         return
     }
 
@@ -201,6 +209,7 @@ const save = async () => {
     try {
         const plan = await post<{
             sql: string
+            statements: string[]
         }>(`${root}/objects`, {
             change: request,
             preview: true,
@@ -209,7 +218,11 @@ const save = async () => {
             title: current.mode === 'create'
                 ? `Create the ${singular[current.kind]}?`
                 : `Replace ${selected.value?.name}?`,
-            message: current.mode === 'replace' ? 'The old definition is dropped and the new one is created.' : '',
+            message: current.mode === 'create'
+                ? ''
+                : plan.statements.length === 1
+                    ? 'The definition is replaced in place, so objects that use it keep working.'
+                    : 'The old definition is dropped and the new one is created.',
             code: plan.sql,
             action: 'Run',
         })
@@ -290,6 +303,15 @@ onMounted(async () => {
 
 <template>
     <div class="page">
+        <div v-if="notes.length > 0" class="callout info">
+            <CircleAlert class="icon" />
+            <div>
+                <strong>This user does not see every object</strong>
+                <ul class="notes">
+                    <li v-for="note in notes" :key="note">{{ note }}</li>
+                </ul>
+            </div>
+        </div>
         <div class="objects">
             <div class="card list-card">
                 <div class="card-head">
@@ -313,7 +335,12 @@ onMounted(async () => {
                         <input v-model="filter" class="input" placeholder="Filter by name or table">
                     </label>
                 </div>
-                <div v-if="objects === null" class="card-body skeletons">
+                <div v-if="objects === null && loadFailed" class="empty-state">
+                    <span class="empty-icon"><CircleAlert class="icon" /></span>
+                    <h3>Objects could not be loaded</h3>
+                    <p>The reason is shown below the list.</p>
+                </div>
+                <div v-else-if="objects === null" class="card-body skeletons">
                     <div v-for="index in 5" :key="index" class="skeleton" />
                 </div>
                 <div v-else-if="objects.length === 0" class="empty-state">
@@ -371,8 +398,11 @@ onMounted(async () => {
                     </div>
                     <p class="hint faint">
                         Write one CREATE {{ singular[editing.kind].toUpperCase() }} statement.
-                        <template v-if="editing.mode === 'replace'">
+                        <template v-if="editing.mode === 'replace' && engine === 'sqlite'">
                             Saving drops the current definition and creates this one.
+                        </template>
+                        <template v-else-if="editing.mode === 'replace'">
+                            Saving replaces the current definition in place.
                         </template>
                     </p>
                 </template>
@@ -389,11 +419,18 @@ onMounted(async () => {
                         </div>
                         <span class="spacer" />
                         <template v-if="props.writable">
-                            <button class="btn" @click="startEdit"><Pencil class="icon-sm" />Edit</button>
+                            <button v-if="selected.sql !== null" class="btn" @click="startEdit">
+                                <Pencil class="icon-sm" />Edit
+                            </button>
                             <button class="btn danger" @click="remove"><Trash2 class="icon-sm" />Delete</button>
                         </template>
                     </div>
-                    <pre class="code-block mono definition">{{ selected.sql }}</pre>
+                    <pre v-if="selected.sql !== null" class="code-block mono definition">{{ selected.sql }}</pre>
+                    <div v-else class="empty-state">
+                        <span class="empty-icon"><EyeOff class="icon" /></span>
+                        <h3>Definition hidden</h3>
+                        <p>{{ selected.hiddenBecause }}</p>
+                    </div>
                 </template>
                 <div v-else class="empty-state">
                     <span class="empty-icon"><CodeXml class="icon" /></span>
@@ -552,6 +589,11 @@ h4 {
 .hint {
     margin: 8px 16px 16px;
     font-size: 12px;
+}
+
+.notes {
+    margin: 4px 0 0;
+    padding-left: 18px;
 }
 
 .menu-wrap {

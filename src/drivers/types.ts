@@ -310,8 +310,14 @@ export type DbObject = {
     schema: string | null
     table: string | null
     detail: string
-    sql: string
+    sql: string | null
+    hiddenBecause: string | null
     dropSql: string
+}
+
+export type ObjectList = {
+    objects: DbObject[]
+    notes: string[]
 }
 
 export type ObjectChange =
@@ -334,6 +340,10 @@ export type ObjectChange =
 
 export type ObjectPlan = AlterPlan & {
     restore: string | null
+    replaced: string | null
+    fallback: string[] | null
+    kind: ObjectKind | null
+    key: string | null
 }
 
 export type CreateTableRequest = {

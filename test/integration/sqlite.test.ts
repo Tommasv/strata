@@ -708,7 +708,7 @@ describe('SQLite structure', () => {
         ])
         expect(listed.objects[1]).toMatchObject({
             table: 'orders',
-            detail: 'AFTER UPDATE OF STATUS',
+            detail: 'AFTER UPDATE OF status',
         })
         expect(created.statusCode, created.body).toBe(200)
         expect(dropped.statusCode, dropped.body).toBe(200)

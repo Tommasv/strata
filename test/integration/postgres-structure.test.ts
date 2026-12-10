@@ -420,7 +420,7 @@ describe('PostgreSQL structure editing', () => {
         expect(listed.objects.find((item) => item.kind === 'trigger')).toMatchObject({
             name: 'orders_audit',
             table: 'orders',
-            detail: 'AFTER UPDATE OF STATUS',
+            detail: 'AFTER UPDATE OF status',
         })
         expect(created.statusCode, created.body).toBe(200)
         expect(broken.statusCode).toBeGreaterThanOrEqual(400)

@@ -59,7 +59,6 @@ import type {
     TableAction,
 } from '../drivers/types.js'
 import { heavyMaintenance } from '../drivers/maintenance.js'
-import { planObjectChange } from '../drivers/objects.js'
 import { generateRows } from '../generate.js'
 import { readMigrations } from '../migrations.js'
 import {
@@ -2124,7 +2123,7 @@ export const createApp = (options: AppOptions): {
 
         return {
             kinds: engine.objectKinds,
-            objects: await engine.listObjects(request.params.database),
+            ...await engine.listObjects(request.params.database),
         }
     })
 
@@ -2140,8 +2139,8 @@ export const createApp = (options: AppOptions): {
         const engine = await databaseFor(request.params)
         assertWritable(engine.config, request.params.database)
         const change = request.body.change
-        const objects = await engine.listObjects(request.params.database)
-        const plan = planObjectChange(objects, change, engine.objectKinds)
+        const { objects } = await engine.listObjects(request.params.database)
+        const plan = await engine.planObjectChange(request.params.database, objects, change)
 
         if (request.body.preview === true) {
             return plan

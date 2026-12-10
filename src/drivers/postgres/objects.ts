@@ -1,6 +1,9 @@
-import { triggerTiming } from '../objects.js'
-import type { DbObject, ObjectKind, ObjectPlan } from '../types.js'
-import { inTransaction, select, withConnection, type PgClient } from './client.js'
+import type pg from 'pg'
+import { InvalidRequestError } from '../errors.js'
+import { planObjectChange, triggerTiming } from '../objects.js'
+import type { DbObject, ObjectChange, ObjectKind, ObjectList, ObjectPlan } from '../types.js'
+import { inTransaction, select, serverVersion, singleStatement, withConnection, type PgClient,
+    type PoolClient } from './client.js'
 import { defaultSchema, qualify, quote } from './sql.js'
 
 export const postgresObjectKinds: ObjectKind[] = ['view', 'trigger', 'function', 'procedure']
@@ -12,8 +15,7 @@ const notFromExtension = (oid: string) => `NOT EXISTS (SELECT 1 FROM pg_depend d
 
 const shown = (schema: string, name: string): string => schema === defaultSchema ? name : `${schema}.${name}`
 
-export const listObjects = async (client: PgClient, database: string): Promise<DbObject[]> => {
-    const pool = client.pool(database)
+const readObjects = async (pool: pg.Pool | PoolClient): Promise<DbObject[]> => {
     const views = await select<{
         schema: string
         name: string
@@ -65,6 +67,7 @@ export const listObjects = async (client: PgClient, database: string): Promise<D
                 table: null,
                 detail: view.materialized ? 'materialized' : '',
                 sql: `CREATE ${keyword} ${target} AS\n${view.body.trim().replace(/;$/, '')}`,
+                hiddenBecause: null,
                 dropSql: `DROP ${keyword} ${target}`,
             }
         }),
@@ -83,6 +86,7 @@ export const listObjects = async (client: PgClient, database: string): Promise<D
                 table: null,
                 detail: `(${routine.args})${routine.procedure ? '' : ` returns ${routine.result ?? 'void'}`}`,
                 sql: routine.sql.trim(),
+                hiddenBecause: null,
                 dropSql: `DROP ${kind.toUpperCase()} ${target}`,
             }
         }),
@@ -94,6 +98,7 @@ export const listObjects = async (client: PgClient, database: string): Promise<D
             table: shown(trigger.schema, trigger.table),
             detail: triggerTiming(trigger.sql),
             sql: trigger.sql,
+            hiddenBecause: null,
             dropSql: `DROP TRIGGER ${quote(trigger.name)} ON ${qualify({
                 schema: trigger.schema,
                 table: trigger.table,
@@ -104,9 +109,72 @@ export const listObjects = async (client: PgClient, database: string): Promise<D
     return objects.sort((left, right) => left.name.localeCompare(right.name))
 }
 
+export const listObjects = async (client: PgClient, database: string): Promise<ObjectList> => ({
+    objects: await readObjects(client.pool(database)),
+    notes: [],
+})
+
+export const planChange = async (client: PgClient, objects: DbObject[], change: ObjectChange): Promise<ObjectPlan> =>
+    planObjectChange(objects, change, {
+        dialect: 'postgres',
+        kinds: postgresObjectKinds,
+        replaceable: ['view', 'function', 'procedure', ...change.action === 'replace' && change.kind === 'trigger'
+            && await serverVersion(client) >= 140000 ? ['trigger' as const] : []],
+    })
+
+const definitions = async (connection: PoolClient, kind: ObjectKind): Promise<Map<string, string | null>> =>
+    new Map((await readObjects(connection)).filter((item) => item.kind === kind).map((item) => [item.key, item.sql]))
+
+const run = async (connection: PoolClient, statement: string): Promise<void> => {
+    await connection.query({
+        text: statement,
+        ...singleStatement,
+    })
+}
+
+const notInPlace = new Set(['42P16', '42P13'])
+
 export const runObjectPlan = async (client: PgClient, database: string, plan: ObjectPlan): Promise<void> =>
     withConnection(client, database, (connection) => inTransaction(connection, 'BEGIN', async () => {
-        for (const statement of plan.statements) {
-            await connection.query(statement)
+        if (plan.kind === null || plan.replaced === null) {
+            for (const statement of plan.statements) {
+                await run(connection, statement)
+            }
+
+            return
+        }
+
+        const before = await definitions(connection, plan.kind)
+
+        await connection.query('SAVEPOINT strata_object')
+
+        try {
+            await run(connection, plan.statements[0])
+        } catch (error) {
+            if (plan.fallback === null || ! notInPlace.has((error as {
+                code?: string
+            }).code ?? '')) {
+                throw error
+            }
+
+            await connection.query('ROLLBACK TO SAVEPOINT strata_object')
+
+            for (const statement of plan.fallback) {
+                await run(connection, statement)
+            }
+
+            return
+        }
+
+        const after = await definitions(connection, plan.kind)
+        const overwritten = [...before].find(([key, sql]) => key !== plan.key && after.get(key) !== sql)
+
+        if (overwritten !== undefined) {
+            throw new InvalidRequestError(`${overwritten[0].replace(/^public\./, '')} already exists; give the new `
+                + `${plan.kind} other arguments or delete the existing one first`)
+        }
+
+        if ([...after.keys()].some((key) => ! before.has(key))) {
+            await run(connection, plan.replaced)
         }
     }))

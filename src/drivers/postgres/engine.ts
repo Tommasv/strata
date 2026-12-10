@@ -3,7 +3,7 @@ import { newSalt } from '../anonymize.js'
 import type { Engine } from '../engine.js'
 import { planAlter, planCreateTable, runAlter } from './alter.js'
 import { postgresMaintenance, runMaintenance } from './maintenance.js'
-import { listObjects, postgresObjectKinds, runObjectPlan } from './objects.js'
+import { listObjects, planChange, postgresObjectKinds, runObjectPlan } from './objects.js'
 import { applyRules, sampleColumns } from './anonymize.js'
 import { countRows, readRows, referencingRows, valueCounts, valueRange } from './browse.js'
 import { createPgClient, type PgClient } from './client.js'
@@ -91,6 +91,7 @@ export const createPostgresEngine = (config: ConnectionConfig): PostgresEngine =
         runMaintenance: (database, structure, action) => runMaintenance(client, database, structure, action),
         storageEngines: async () => [],
         listObjects: (database) => listObjects(client, database),
+        planObjectChange: (_database, objects, change) => planChange(client, objects, change),
         runObjectPlan: (database, plan) => runObjectPlan(client, database, plan),
         diffSchemas: (from, to) => diffSchemas(client, from, to),
         diffRows: (saved, current, table, limit) => diffRows(client, saved, current, table, limit),

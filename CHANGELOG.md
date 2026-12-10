@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.10.3 – 2026-12-10
+
+- Objects: editing a view, function, procedure, trigger or MariaDB event replaces it in place with
+  `CREATE OR REPLACE`, so on PostgreSQL a trigger function used by a trigger or a view other views select from can be
+  changed. Changes PostgreSQL cannot make in place (fewer view columns, another return type) drop and create the
+  object in the same transaction. A rename, another trigger table or MariaDB `IF NOT EXISTS` still drops and creates
+  it; MariaDB puts the old definition back when the new one fails, and an edit never overwrites another object of
+  the same name or arguments.
+- Objects: the editor accepts exactly one `CREATE` statement on every database, with comments, a trailing semicolon,
+  `$$` bodies, `BEGIN … END` and MariaDB `DELIMITER` blocks; PostgreSQL and SQLite no longer run a second statement
+  after it.
+- Objects on MariaDB with a user that may not see everything: the list no longer fails when a view or routine
+  definition is hidden (the object is listed with the reason and can still be deleted), and a note says which kinds
+  MariaDB hides without the TRIGGER, EVENT or routine privileges, including privileges granted through roles. A
+  failed load shows an error instead of an endless skeleton, and a failed edit by a user without `SET USER` suggests
+  removing the `DEFINER` clause.
+- Trigger details keep the case of column names (`AFTER UPDATE OF status`).
+
 ## 0.10.2 – 2026-12-10
 
 - The browser's `theme-color` follows the top bar: the environment colour (green local, orange staging, red

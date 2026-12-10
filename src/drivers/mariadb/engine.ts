@@ -5,7 +5,7 @@ import type { Engine, StateDriver, StateSummary } from '../engine.js'
 import { InvalidRequestError } from '../errors.js'
 import { buildAlter, buildCreateTable } from './alter.js'
 import { mariadbMaintenance, runMaintenance, storageEngines } from './maintenance.js'
-import { listObjects, mariadbObjectKinds, runObjectPlan } from './objects.js'
+import { listObjects, mariadbObjectKinds, planChange, runObjectPlan } from './objects.js'
 import { newSalt, type AnonymizeResult } from '../anonymize.js'
 import { applyRules, sampleColumns } from './anonymize.js'
 import { importAnonymized } from './anonymizedImport.js'
@@ -194,6 +194,7 @@ export const createMariadbEngine = (config: ConnectionConfig): MariadbEngine => 
         runMaintenance: (database, structure, action) => runMaintenance(client, database, structure, action),
         storageEngines: () => storageEngines(client),
         listObjects: (database) => listObjects(client, database),
+        planObjectChange: async (database, objects, change) => planChange(database, objects, change),
         runObjectPlan: (database, plan) => runObjectPlan(client, database, plan),
         diffSchemas: (from, to) => diffSchemas(client, from, to),
         diffRows: (saved, current, table, limit) => diffRows(client, saved, current, table, limit),

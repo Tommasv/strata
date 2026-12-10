@@ -7,9 +7,11 @@ import type {
     AlterRequest,
     CreateTableRequest,
     DbObject,
+    ObjectChange,
     MaintenanceAction,
     MaintenanceResult,
     ObjectKind,
+    ObjectList,
     ObjectPlan,
     CatalogEntry,
     Collation,
@@ -199,7 +201,8 @@ export type Engine = {
     runMaintenance: (database: string, structure: TableStructure, action: MaintenanceAction)
     => Promise<MaintenanceResult>
     storageEngines: () => Promise<string[]>
-    listObjects: (database: string) => Promise<DbObject[]>
+    listObjects: (database: string) => Promise<ObjectList>
+    planObjectChange: (database: string, objects: DbObject[], change: ObjectChange) => Promise<ObjectPlan>
     runObjectPlan: (database: string, plan: ObjectPlan) => Promise<void>
     diffSchemas: (from: string, to: string) => Promise<SchemaDiff>
     diffRows: (savedDatabase: string, currentDatabase: string, table: string, limit: number) => Promise<RowDiff>

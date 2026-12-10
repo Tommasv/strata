@@ -22,7 +22,7 @@ import {
 import { runSqliteBatch } from './query.js'
 import { literal, quote } from './sql.js'
 import { runMaintenance, sqliteMaintenance } from './maintenance.js'
-import { listObjects, runObjectPlan, sqliteObjectKinds } from './objects.js'
+import { listObjects, planChange, runObjectPlan, sqliteObjectKinds } from './objects.js'
 import { createStates } from './states.js'
 import {
     createDatabase,
@@ -179,6 +179,7 @@ export const createSqliteEngine = (config: ConnectionConfig, dataDir: string): S
         runMaintenance: async (database, structure, action) => runMaintenance(client, database, structure, action),
         storageEngines: async () => [],
         listObjects: async (database) => listObjects(client, database),
+        planObjectChange: async (_database, objects, change) => planChange(objects, change),
         runObjectPlan: async (database, plan) => runObjectPlan(client, database, plan),
         diffSchemas: async (from, to) => diffSchemas(client, from, to),
         diffRows: async (saved, current, table, limit) => diffRows(client, saved, current, table, limit),
