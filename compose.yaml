@@ -2,7 +2,7 @@ name: strata
 
 services:
     strata:
-        image: ghcr.io/tommasv/strata:${STRATA_VERSION:-0.9}
+        image: ghcr.io/tommasv/strata:${STRATA_VERSION:-0.10}
         build:
             context: .
             target: runtime
@@ -24,7 +24,7 @@ services:
         restart: unless-stopped
 
     demo-sqlite:
-        image: ghcr.io/tommasv/strata:${STRATA_VERSION:-0.9}
+        image: ghcr.io/tommasv/strata:${STRATA_VERSION:-0.10}
         entrypoint: []
         working_dir: /opt/strata
         volumes:

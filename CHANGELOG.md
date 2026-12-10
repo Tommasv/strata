@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.0 – 2026-12-10
 
 - Relations of large schemas (over 24 tables): tables are grouped by their foreign keys, each group named by its
   common prefix or main table, with the arrows inside a group, the number of keys between groups, a minimap and a
