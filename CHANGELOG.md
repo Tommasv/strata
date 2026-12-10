@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.2 – 2026-12-10
+
+- The browser's `theme-color` follows the top bar: the environment colour (green local, orange staging, red
+  production) in the light or dark shade, otherwise the neutral bar colour of the light or dark theme, updated when
+  the connection or theme changes. Chrome on Android and older Safari no longer tint the window purple.
+
 ## 0.10.1 – 2026-12-10
 
 - The whole top bar takes the colour of the environment (green local, orange staging, red production) and stays

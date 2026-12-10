@@ -20,7 +20,7 @@ import CommandPalette from './components/CommandPalette.vue'
 import DatabaseSidebar from './components/DatabaseSidebar.vue'
 import NewDatabaseDialog from './components/NewDatabaseDialog.vue'
 import { isKnownConnection, loadConnections, loadDatabases, signOut, state } from './state'
-import { cycleTheme, themeMode } from './theme'
+import { cycleTheme, darkTheme, themeMode } from './theme'
 
 const route = useRoute()
 const router = useRouter()
@@ -50,6 +50,26 @@ const titlePrefixes: Record<string, string> = {
 
 watch(edge, (value) => {
     document.title = `${titlePrefixes[value] ?? ''}Strata`
+}, {
+    immediate: true,
+})
+
+const barTokens: Record<string, string> = {
+    'env-local': '--env-local-bar',
+    'env-staging': '--env-staging-bar',
+    'env-production': '--env-production-bar',
+}
+
+const barToken = computed(() => signingIn.value ? '--bg' : barTokens[edge.value] ?? '--surface')
+
+const themeColor = document.createElement('meta')
+
+themeColor.name = 'theme-color'
+document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => meta.remove())
+document.head.append(themeColor)
+
+watch([barToken, darkTheme], ([token]) => {
+    themeColor.content = window.getComputedStyle(document.documentElement).getPropertyValue(token).trim()
 }, {
     immediate: true,
 })
