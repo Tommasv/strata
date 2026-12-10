@@ -1,7 +1,14 @@
 import { createHash } from 'node:crypto'
 import { isConnectionWritable } from '../access.js'
 import { InvalidRequestError } from '../drivers/errors.js'
-import { select, useDatabase, withConnection, withTimeout, type Client } from '../drivers/mariadb/client.js'
+import {
+    select,
+    useDatabase,
+    withConnection,
+    withReadOnlyTransaction,
+    withTimeout,
+    type Client,
+} from '../drivers/mariadb/client.js'
 import { normalizeQuery } from '../drivers/mariadb/live.js'
 import type { QueryStatsStore, ServerState, StatsDelta } from './store.js'
 
@@ -325,14 +332,14 @@ export const createQueryCollector = (deps: {
             const keys = await withConnection(client, async (connection) => {
                 await useDatabase(connection, database)
 
-                return withTimeout(connection, 5, async () => {
+                return withTimeout(connection, 5, () => withReadOnlyTransaction(connection, async () => {
                     const [rows] = await connection.query(`EXPLAIN ${sql}`)
 
                     return (rows as Array<{
                         key: string | null
                     }>).map((row) => row.key).filter((key): key is string => key !== null)
                         .flatMap((key) => key.split(','))
-                })
+                }))
             }).catch(() => [])
             stats.setKeys(connectionId, database, pattern.hash, [...new Set(keys)])
         }

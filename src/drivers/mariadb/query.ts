@@ -2,7 +2,7 @@ import type { FieldPacket, ResultSetHeader } from 'mysql2'
 import type { PoolConnection } from 'mysql2/promise'
 import { parseStatement, tableReferences } from '../../parse.js'
 import { AccessError, ConfirmationRequired, writeBlockReason } from '../../access.js'
-import { firstKeyword, isReadStatement, splitStatements, stripComments } from '../../sql.js'
+import { codeOf, firstKeyword, isReadStatement, splitStatements } from '../../sql.js'
 import type { QueryResult, RunRequest } from '../types.js'
 import {
     coreOf,
@@ -48,6 +48,23 @@ const databaseStatement = /^(create|drop|alter)\s+(database|schema)\s+(if\s+(not
 
 const dangerousKeywords = new Set(['DROP', 'TRUNCATE'])
 
+const qualifier = '((?:`(?:[^`]|``)+`|\\w+)\\s*\\.)'
+
+const objectTargets = [
+    new RegExp([
+        '\\b(?:table|view|procedure|function|trigger|event|sequence|package(?:\\s+body)?|call|handler|into|update|to)',
+        `\\s+(?:if\\s+(?:not\\s+)?exists\\s+)?${qualifier}`,
+    ].join(''), 'gi'),
+    new RegExp([
+        '^create\\s+(?:or\\s+replace\\s+)?(?:unique\\s+|fulltext\\s+|spatial\\s+)?index\\b',
+        `[\\s\\S]*?\\bon\\s+${qualifier}`,
+    ].join(''), 'gi'),
+]
+
+const targetDatabases = (code: string): string[] => objectTargets.flatMap((pattern) => [...code.matchAll(pattern)])
+    .map((match) => match[1].replace(/\s*\.$/, ''))
+    .map((name) => name.startsWith('`') ? name.slice(1, -1).replaceAll('``', '`') : name)
+
 const hasWhere = (sql: string): boolean | null => {
     const ast = parseStatement(sql)
 
@@ -59,10 +76,13 @@ export class BlockedStatementError extends Error {
 }
 
 export const planStatement = (sql: string, currentDatabase: string): StatementPlan => {
-    const clean = stripComments(sql)
+    const clean = codeOf(sql, 'mariadb', {
+        backslashEscapes: true,
+        identifiers: 'keep',
+    })
     const keyword = firstKeyword(clean)
 
-    if (isReadStatement(clean)) {
+    if (isReadStatement(sql)) {
         return {
             sql,
             read: true,
@@ -96,17 +116,17 @@ export const planStatement = (sql: string, currentDatabase: string): StatementPl
         return {
             sql,
             read: false,
-            databases: [currentDatabase],
+            databases: [...new Set([currentDatabase, ...targetDatabases(clean)])],
             risk: 'dangerous',
             note: 'The statement could not be parsed, so its target is assumed to be the current database',
         }
     }
 
     const written = tables.filter((entry) => entry.operation !== 'select')
-    const databases = [...new Set((written.length === 0 ? [{
+    const databases = [...new Set([...(written.length === 0 ? [{
         operation: keyword.toLowerCase(),
         database: null,
-    }] : written).map((entry) => entry.database ?? currentDatabase))]
+    }] : written).map((entry) => entry.database ?? currentDatabase), ...targetDatabases(clean)])]
     let risk: StatementPlan['risk'] = dangerousKeywords.has(keyword) ? 'dangerous' : 'write'
     let note: string | null = null
 

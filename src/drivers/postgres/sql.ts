@@ -56,7 +56,9 @@ export class Placeholders {
     }
 }
 
-const dollarTag = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/
+const dollarTag = /^\$([A-Za-z_\u0080-\uffff][\w\u0080-\uffff]*)?\$/
+
+const identifierChar = /[\w$\u0080-\uffff]/
 
 export const splitPostgresStatements = (source: string): string[] => {
     const statements: string[] = []
@@ -74,7 +76,7 @@ export const splitPostgresStatements = (source: string): string[] => {
 
         if (char === '\'' || char === '"') {
             const escapes = char === '\'' && /[eE]/.test(source[index - 1] ?? '')
-                && ! /\w/.test(source[index - 2] ?? '')
+                && ! identifierChar.test(source[index - 2] ?? '')
             let end = index + 1
 
             while (end < source.length) {
@@ -102,7 +104,7 @@ export const splitPostgresStatements = (source: string): string[] => {
         if (char === '$') {
             const tag = dollarTag.exec(source.slice(index))
 
-            if (tag !== null && ! /\w/.test(source[index - 1] ?? '')) {
+            if (tag !== null && ! identifierChar.test(source[index - 1] ?? '')) {
                 const close = source.indexOf(tag[0], index + tag[0].length)
                 take(close === -1 ? source.length : close + tag[0].length)
                 continue

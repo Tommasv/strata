@@ -26,7 +26,11 @@ const catalogTextTypes = new Set([
     types.builtins.MONEY,
 ])
 
-const catalogTypes = {
+export const singleStatement = {
+    queryMode: 'extended',
+}
+
+export const catalogTypes = {
     getTypeParser: (oid: number, format?: 'text' | 'binary') => catalogTextTypes.has(oid)
         ? (value: string) => value
         : types.getTypeParser(oid, format ?? 'text'),
@@ -151,10 +155,12 @@ export const select = async <T = Record<string, unknown>>(
     sql: string,
     values: unknown[] = [],
     parsers: pg.CustomTypesConfig = catalogTypes,
+    single = false,
 ): Promise<T[]> => (await target.query({
     text: sql,
     values,
     types: parsers,
+    ...single ? singleStatement : {},
 })).rows as T[]
 
 export const serverVersion = async (client: PgClient): Promise<number> => {

@@ -141,12 +141,18 @@ export const withReadOnlyTransaction = async <T>(
     connection: PoolConnection,
     work: () => Promise<T>,
 ): Promise<T> => {
-    await connection.query('START TRANSACTION READ ONLY')
+    await connection.query('SET SESSION TRANSACTION READ ONLY')
 
     try {
-        return await work()
+        await connection.query('START TRANSACTION READ ONLY')
+
+        try {
+            return await work()
+        } finally {
+            await connection.query('ROLLBACK')
+        }
     } finally {
-        await connection.query('ROLLBACK')
+        await connection.query('SET SESSION TRANSACTION READ WRITE')
     }
 }
 

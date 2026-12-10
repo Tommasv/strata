@@ -17,7 +17,9 @@ How it works:
 - Read-only batches run inside `BEGIN TRANSACTION READ ONLY` with `SET LOCAL statement_timeout`; after a write batch
   Strata runs `DISCARD ALL` so no session settings stay behind. The editor refuses `GRANT`, `REVOKE`, `COPY`,
   `ALTER SYSTEM`, role and tablespace statements, `SET ROLE`, `SET SESSION AUTHORIZATION` and server functions such as
-  `pg_terminate_backend`, `pg_read_file` or `set_config`.
+  `pg_terminate_backend`, `pg_read_file`, `set_config`, advisory locks, `dblink` and functions that run SQL from text
+  (`query_to_xml`, `ts_stat`), also when the name is quoted. Read statements are sent one at a time over the extended
+  protocol.
 - Cells come back exactly as PostgreSQL prints them (`{sale,demo}` for arrays, `{"a": 1}` for `jsonb`, timestamps
   without time zone conversion), so an edited value goes back unchanged.
 - SQL import runs `psql` with `--single-transaction` and `ON_ERROR_STOP`: a failing file changes nothing. Strata

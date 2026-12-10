@@ -1,18 +1,19 @@
 import type pg from 'pg'
 import { AccessError, ConfirmationRequired, writeBlockReason } from '../../access.js'
 import { parseStatement } from '../../parse.js'
-import { firstKeyword, isReadStatement } from '../../sql.js'
+import { codeOf, codeVariants, firstKeyword, isReadStatement } from '../../sql.js'
 import { BlockedStatementError, type StatementPlan } from '../mariadb/query.js'
 import type { QueryResult, RunRequest } from '../types.js'
 import {
     dataTypes,
     normalizeRow,
     setStatementTimeout,
+    singleStatement,
     withConnection,
     type PgClient,
     type PoolClient,
 } from './client.js'
-import { splitPostgresStatements, stripPostgresComments } from './sql.js'
+import { splitPostgresStatements } from './sql.js'
 
 const blockedKeywords = new Set(['GRANT', 'REVOKE', 'COPY', 'LOAD', 'CHECKPOINT', 'SECURITY', 'REASSIGN'])
 
@@ -30,8 +31,7 @@ const serverFunctions = new RegExp('\\b(' + [
     'pg_rotate_logfile',
     'pg_promote',
     'pg_switch_wal',
-    'pg_read_file',
-    'pg_read_binary_file',
+    'pg_read_\\w+',
     'pg_ls_\\w+',
     'pg_stat_file',
     'pg_file_\\w+',
@@ -41,10 +41,21 @@ const serverFunctions = new RegExp('\\b(' + [
     'pg_\\w*replication_slot\\w*',
     'pg_advisory\\w*',
     'pg_try_advisory\\w*',
-    'lo_import',
-    'lo_export',
+    'pg_stat_reset\\w*',
+    'pg_stat_statements_reset',
+    'pg_logical_\\w+',
+    'pg_replication_origin_\\w+',
+    'pg_wal_replay_\\w+',
+    'pg_log_backend_memory_contexts',
+    'pg_notify',
+    'pg_background_\\w+',
+    'lo_\\w+',
     'dblink\\w*',
     'set_config',
+    'query_to_xml\\w*',
+    'cursor_to_xml\\w*',
+    'ts_stat',
+    'ts_rewrite',
 ].join('|') + ')\\s*\\(', 'i')
 
 const databaseStatement = /^(create|drop|alter)\s+database\s+(if\s+(not\s+)?exists\s+)?("(?:[^"]|"")+"|[^\s;"]+)/i
@@ -60,16 +71,23 @@ const hasWhere = (sql: string): boolean | null => {
 }
 
 export const planPostgresStatement = (sql: string, currentDatabase: string): StatementPlan => {
-    const clean = stripPostgresComments(sql)
+    const clean = codeOf(sql, 'postgres', {
+        backslashEscapes: false,
+        identifiers: 'keep',
+    })
     const keyword = firstKeyword(clean)
 
-    if (serverFunctions.test(clean)) {
+    if (codeVariants(sql, 'postgres', 'keep').some((code) => /\bu&"/i.test(code))) {
+        throw new BlockedStatementError('Unicode-escaped identifiers (U&"…") are not allowed here')
+    }
+
+    if (codeVariants(sql, 'postgres', 'unquote').some((code) => serverFunctions.test(code))) {
         throw new BlockedStatementError(
-            'Functions that act on the server, files or other sessions are not allowed here',
+            'Functions that act on the server, files, other sessions or run SQL from text are not allowed here',
         )
     }
 
-    if (isReadStatement(clean)) {
+    if (isReadStatement(sql, 'postgres')) {
         return {
             sql,
             read: true,
@@ -164,13 +182,19 @@ export const errorMessage = (error: unknown): string => {
         .join(' — ')
 }
 
-const runOne = async (connection: PoolClient, sql: string, limit: number): Promise<QueryResult> => {
+const runOne = async (
+    connection: PoolClient,
+    sql: string,
+    limit: number,
+    single: boolean,
+): Promise<QueryResult> => {
     const started = performance.now()
 
     try {
         const result = await connection.query({
             text: sql,
             types: dataTypes,
+            ...single ? singleStatement : {},
         }) as pg.QueryResult<Record<string, unknown>>
         const hasRows = result.fields.length > 0
         const rows = hasRows ? result.rows : []
@@ -214,7 +238,7 @@ export const runPostgresBatch = async (
         const results: QueryResult[] = []
         const execute = async () => {
             for (const plan of plans) {
-                const result = await runOne(connection, plan.sql, rowLimit)
+                const result = await runOne(connection, plan.sql, rowLimit, readOnly)
                 results.push(result)
 
                 if (result.error !== null) {

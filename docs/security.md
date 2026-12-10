@@ -141,6 +141,14 @@ Terminate HTTPS in the proxy in front of it and keep the connections file out of
   imports and restores require typing the database name.
 - The editor refuses statements that change the server (`GRANT`, `SET GLOBAL`, `CREATE USER`, `KILL`, `ALTER SYSTEM`,
   …) and `USE`; writes to databases outside the `writable` list are refused even when written as `other_db.table`.
-- Read-only batches run inside a read-only transaction with a statement timeout.
+- Read-only batches run inside a read-only transaction with a statement timeout. On MariaDB the session is switched
+  to read-only as well, so a statement that commits implicitly cannot write either; on PostgreSQL each read statement
+  is sent on its own, so a hidden `COMMIT` cannot end the transaction. The read check treats MariaDB executable
+  comments (`/*! … */`, `/*M! … */`) as code and counts `INTO OUTFILE`, `GET_LOCK()`, `LOAD_FILE()` and sequence
+  functions as writes. The advisor runs `EXPLAIN` read-only too and explains `UPDATE`/`DELETE` only where you may
+  write.
+- A function stored in the database runs inside that read-only transaction, but one that opens its own connection
+  (for example from an extension) is out of Strata's reach. For a hard guarantee, give a read-only connection a
+  database user that can only read.
 - Strata makes no outgoing connections other than to the configured databases, to the sign-in providers you add,
   and to the Claude API only when the `ai` section is set and you send a question from a connection with `ai: true`.

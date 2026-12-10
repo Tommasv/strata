@@ -2,7 +2,8 @@ import type { PoolConnection } from 'mysql2/promise'
 import { analyzeShape, emptyShape } from '../../advisor/shape.js'
 import { buildReport } from '../../advisor/rules.js'
 import type { Access, AdvisorReport, AnalyzeSummary, ExplainRow, TableStats } from '../../advisor/types.js'
-import { firstKeyword, splitStatements } from '../../sql.js'
+import { AccessError, writeBlockReason } from '../../access.js'
+import { codeOf, firstKeyword, isReadStatement, splitStatements } from '../../sql.js'
 import { InvalidRequestError } from './browse.js'
 import {
     coreOf,
@@ -136,7 +137,12 @@ export const advise = async (
     }
 
     const sql = statements[0]
-    const keyword = firstKeyword(sql)
+    const keyword = firstKeyword(codeOf(sql, 'mariadb', {
+        backslashEscapes: true,
+        identifiers: 'keep',
+    }))
+    const read = isReadStatement(sql)
+    const blockReason = read ? null : writeBlockReason(client.config, request.database)
 
     if (! explainable.has(keyword)) {
         throw new InvalidRequestError(
@@ -146,6 +152,10 @@ export const advise = async (
 
     if (/(^|[\s(,=<>])\?($|[\s),])/.test(sql.replace(/'(?:[^'\\]|\\.)*'/g, '\'\''))) {
         throw new InvalidRequestError('Replace the ? placeholders with sample values first')
+    }
+
+    if (blockReason !== null) {
+        throw new AccessError(`${blockReason}; the advisor can only explain reads here`)
     }
 
     const allTables = await listTables(client, request.database)
@@ -163,12 +173,12 @@ export const advise = async (
         await useDatabase(connection, request.database)
         const work = async () => ({
             explain: await explainQuery(connection, sql),
-            analyze: request.analyze && (keyword === 'SELECT' || keyword === 'WITH')
+            analyze: request.analyze && read && (keyword === 'SELECT' || keyword === 'WITH')
                 ? await measure(connection, sql)
                 : null,
         })
         const { explain, analyze } = await withTimeout(connection, timeoutSeconds,
-            () => request.analyze ? withReadOnlyTransaction(connection, work) : work())
+            () => read ? withReadOnlyTransaction(connection, work) : work())
         const names = new Set([
             ...shape.tables.map((table) => table.name),
             ...explain.map((row) => row.table).filter((name): name is string => name !== null),

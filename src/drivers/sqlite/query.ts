@@ -1,13 +1,13 @@
 import { AccessError, ConfirmationRequired, writeBlockReason } from '../../access.js'
 import { parseStatement } from '../../parse.js'
-import { firstKeyword, isReadStatement } from '../../sql.js'
+import { codeOf, codeVariants, firstKeyword, isReadStatement } from '../../sql.js'
 import { BlockedStatementError, type StatementPlan } from '../mariadb/query.js'
 import { normalizeRow } from '../postgres/client.js'
 import type { QueryResult, RunRequest } from '../types.js'
 import type { Connection, SqliteClient } from './client.js'
 import { splitSqliteStatements, stripSqliteComments } from './sql.js'
 
-const blocked = /^(attach|detach)\b|\bload_extension\s*\(|^vacuum\b.*\binto\b|^pragma\s+writable_schema\b/i
+const blocked = /^(attach|detach)\b|\bload_extension\s*\(|^vacuum\b[\s\S]*\binto\b|^pragma\s+writable_schema\b/i
 
 const dangerousKeywords = new Set(['DROP'])
 
@@ -21,15 +21,18 @@ const hasWhere = (sql: string): boolean | null => {
 }
 
 const planSqliteStatement = (sql: string, database: string): StatementPlan => {
-    const clean = stripSqliteComments(sql)
+    const clean = codeOf(sql, 'sqlite', {
+        backslashEscapes: false,
+        identifiers: 'keep',
+    })
     const keyword = firstKeyword(clean)
 
-    if (blocked.test(clean)) {
+    if (codeVariants(sql, 'sqlite', 'unquote').some((code) => blocked.test(code))) {
         throw new BlockedStatementError('ATTACH, DETACH, VACUUM INTO, extensions and writable_schema are not '
             + 'allowed here')
     }
 
-    if (isReadStatement(clean) || isReadPragma(clean)) {
+    if (isReadStatement(sql, 'sqlite') || isReadPragma(clean)) {
         return {
             sql,
             read: true,

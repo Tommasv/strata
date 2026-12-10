@@ -20,6 +20,15 @@ describe('PostgreSQL statements', () => {
         ])
     })
 
+    it('does not start a dollar quote inside an identifier', () => {
+        expect(splitPostgresStatements('SELECT 1 AS ž$a$; COMMIT; DROP TABLE t; SELECT 1 AS x$a$')).toEqual([
+            'SELECT 1 AS ž$a$',
+            'COMMIT',
+            'DROP TABLE t',
+            'SELECT 1 AS x$a$',
+        ])
+    })
+
     it('does not treat positional parameters as dollar quotes', () => {
         expect(splitPostgresStatements('SELECT $1; SELECT $2')).toEqual(['SELECT $1', 'SELECT $2'])
     })
@@ -59,9 +68,22 @@ describe('PostgreSQL statements', () => {
             'SELECT pg_cancel_backend(42)',
             'SELECT set_config(\'search_path\', \'x\', false)',
             'COPY orders FROM PROGRAM \'id\'',
+            'SELECT "pg_advisory_lock"(1)',
+            'SELECT pg_catalog."pg_terminate_backend"(42)',
+            'SELECT pg_advisory_lock/* /* nested */ */(1)',
+            'SELECT U&"pg_advisory_lock"(1)',
+            'SELECT query_to_xml(\'select 1\', true, false, \'\')',
+            'SELECT dblink_exec(\'dbname=shop\', \'DROP TABLE orders\')',
+            'SELECT pg_notify(\'channel\', \'x\')',
+            'SELECT lo_export(1, \'/tmp/x\')',
+            'SELECT pg_read_binary_file(\'/etc/passwd\')',
         ]) {
             expect(() => planPostgresStatement(sql, 'shop'), sql).toThrow('not allowed')
         }
+    })
+
+    it('does not refuse function names inside strings', () => {
+        expect(planPostgresStatement('SELECT \'pg_read_file(x)\' AS note', 'shop').read).toBe(true)
     })
 })
 

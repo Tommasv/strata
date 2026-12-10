@@ -1,12 +1,13 @@
 import { buildReport } from '../../advisor/rules.js'
 import { analyzeShape, emptyShape } from '../../advisor/shape.js'
 import type { Access, AdvisorReport, AnalyzeSummary, ExplainRow, TableStats } from '../../advisor/types.js'
-import { firstKeyword } from '../../sql.js'
+import { codeOf, firstKeyword, isReadStatement } from '../../sql.js'
 import type { AdviseRequest, TriedIndex } from '../engine.js'
 import { InvalidRequestError, NotFoundError } from '../errors.js'
-import { readOnly, select, withConnection, type PgClient } from './client.js'
+import { catalogTypes, readOnly, select, withConnection, type PgClient } from './client.js'
 import { listColumns, listForeignKeys, listIndexes, listTables, resolveTable } from './introspect.js'
-import { displayName, quote, splitPostgresStatements, stripPostgresComments } from './sql.js'
+import { planPostgresStatement } from './query.js'
+import { displayName, quote, splitPostgresStatements } from './sql.js'
 
 type PlanNode = {
     'Node Type': string
@@ -193,7 +194,10 @@ export const advise = async (
     }
 
     const sql = statements[0]
-    const keyword = firstKeyword(stripPostgresComments(sql))
+    const keyword = firstKeyword(codeOf(sql, 'postgres', {
+        backslashEscapes: false,
+        identifiers: 'keep',
+    }))
 
     if (! explainable.has(keyword)) {
         throw new InvalidRequestError(
@@ -205,6 +209,7 @@ export const advise = async (
         throw new InvalidRequestError('Replace the $1 placeholders with sample values first')
     }
 
+    planPostgresStatement(sql, request.database)
     const allTables = await listTables(client, request.database)
     const columns = await listColumns(client, request.database)
     const resolve = (column: string): string | null => {
@@ -215,10 +220,10 @@ export const advise = async (
 
     const parsed = analyzeShape(sql, resolve, 'postgres')
     const shape = parsed ?? emptyShape()
-    const measure = request.analyze && (keyword === 'SELECT' || keyword === 'WITH')
+    const measure = request.analyze && (keyword === 'SELECT' || keyword === 'WITH') && isReadStatement(sql, 'postgres')
     const [result] = await readOnly(client, request.database, timeoutSeconds, (connection) => select<{
         'QUERY PLAN': Explained[] | string
-    }>(connection, `EXPLAIN (${measure ? 'ANALYZE, ' : ''}FORMAT JSON) ${sql}`))
+    }>(connection, `EXPLAIN (${measure ? 'ANALYZE, ' : ''}FORMAT JSON) ${sql}`, [], catalogTypes, true))
     const plan = result['QUERY PLAN']
     const [explained] = typeof plan === 'string' ? JSON.parse(plan) as Explained[] : plan
     const explain = flattenPlan(explained.Plan, measure)
