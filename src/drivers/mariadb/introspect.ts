@@ -1,6 +1,7 @@
 import { isSnapshotDatabase, isSystemDatabase, writeBlockReason } from '../../access.js'
 import { qualified } from '../../sql.js'
 import type {
+    CheckConstraint,
     Column,
     DatabaseSummary,
     ForeignKey,
@@ -45,6 +46,7 @@ type ColumnRow = {
     COLUMN_KEY: string
     EXTRA: string
     IS_GENERATED: string
+    GENERATION_EXPRESSION: string | null
     COLLATION_NAME: string | null
     CHARACTER_OCTET_LENGTH: string | null
     COLUMN_COMMENT: string
@@ -203,6 +205,9 @@ const mapColumn = (row: ColumnRow): Column => ({
     key: row.COLUMN_KEY,
     extra: row.EXTRA,
     generated: row.IS_GENERATED === 'ALWAYS',
+    ...row.IS_GENERATED === 'ALWAYS' && row.GENERATION_EXPRESSION !== null ? {
+        expression: row.GENERATION_EXPRESSION,
+    } : {},
     collation: row.COLLATION_NAME,
     octetLength: row.CHARACTER_OCTET_LENGTH === null ? null : Number(row.CHARACTER_OCTET_LENGTH),
     comment: row.COLUMN_COMMENT,
@@ -212,7 +217,8 @@ const mapColumn = (row: ColumnRow): Column => ({
 export const listColumns = async (client: Client, database: string): Promise<Map<string, Column[]>> => {
     const rows = await select<ColumnRow>(client, `
         SELECT TABLE_NAME, COLUMN_NAME, ORDINAL_POSITION, DATA_TYPE, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT,
-            COLUMN_KEY, EXTRA, IS_GENERATED, COLLATION_NAME, CHARACTER_OCTET_LENGTH, COLUMN_COMMENT
+            COLUMN_KEY, EXTRA, IS_GENERATED, GENERATION_EXPRESSION, COLLATION_NAME, CHARACTER_OCTET_LENGTH,
+            COLUMN_COMMENT
         FROM information_schema.COLUMNS
         WHERE TABLE_SCHEMA = ?
         ORDER BY TABLE_NAME, ORDINAL_POSITION
@@ -405,6 +411,40 @@ export const showCreate = async (client: Client, database: string, table: TableS
     return row['Create Table'] ?? row['Create View'] ?? row['Create Sequence'] ?? Object.values(row)[1]
 }
 
+type CheckRow = {
+    name: string
+    expression: string
+    level: string
+}
+
+const checkRows = async (client: Client, database: string, table: string): Promise<CheckRow[]> => {
+    try {
+        return await select<CheckRow>(client, `
+            SELECT CONSTRAINT_NAME AS name, CHECK_CLAUSE AS expression, LEVEL AS level
+            FROM information_schema.CHECK_CONSTRAINTS
+            WHERE CONSTRAINT_SCHEMA = ? AND TABLE_NAME = ?
+            ORDER BY CONSTRAINT_NAME
+        `, [database, table])
+    } catch {
+        return await select<CheckRow>(client, `
+            SELECT c.CONSTRAINT_NAME AS name, c.CHECK_CLAUSE AS expression, 'Table' AS level
+            FROM information_schema.CHECK_CONSTRAINTS c
+            JOIN information_schema.TABLE_CONSTRAINTS t ON t.CONSTRAINT_SCHEMA = c.CONSTRAINT_SCHEMA
+                AND t.CONSTRAINT_NAME = c.CONSTRAINT_NAME AND t.CONSTRAINT_TYPE = 'CHECK'
+            WHERE t.TABLE_SCHEMA = ? AND t.TABLE_NAME = ?
+            ORDER BY c.CONSTRAINT_NAME
+        `, [database, table]).catch(() => [])
+    }
+}
+
+const listChecks = async (client: Client, database: string, table: string): Promise<CheckConstraint[]> =>
+    (await checkRows(client, database, table))
+        .filter((row) => row.level !== 'Column' || ! /^json_valid\(`[^`]+`\)$/i.test(row.expression))
+        .map((row) => ({
+            name: row.name,
+            expression: row.expression,
+        }))
+
 export const describeTable = async (client: Client, database: string, name: string): Promise<TableStructure> => {
     const rows = await select<TableRow>(client, `${tableQuery} AND TABLE_NAME = ?`, [database, name])
 
@@ -415,7 +455,8 @@ export const describeTable = async (client: Client, database: string, name: stri
     const table = mapTable(rows[0])
     const columns = await select<ColumnRow>(client, `
         SELECT TABLE_NAME, COLUMN_NAME, ORDINAL_POSITION, DATA_TYPE, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT,
-            COLUMN_KEY, EXTRA, IS_GENERATED, COLLATION_NAME, CHARACTER_OCTET_LENGTH, COLUMN_COMMENT
+            COLUMN_KEY, EXTRA, IS_GENERATED, GENERATION_EXPRESSION, COLLATION_NAME, CHARACTER_OCTET_LENGTH,
+            COLUMN_COMMENT
         FROM information_schema.COLUMNS
         WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
         ORDER BY ORDINAL_POSITION
@@ -433,6 +474,7 @@ export const describeTable = async (client: Client, database: string, name: stri
         primaryKey: primaryKeys.get(name) ?? [],
         foreignKeys: everything.filter((key) => key.table === name),
         referencedBy: everything.filter((key) => key.referencedTable === name && key.referencedDatabase === database),
+        checks: await listChecks(client, database, name),
         createSql: await showCreate(client, database, table),
     }
 }

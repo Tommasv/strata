@@ -8,6 +8,7 @@ const database = 'strata_it_pg_write'
 const created = 'strata_it_pg_created'
 const restored = 'strata_it_pg_restored'
 const collatedDb = 'strata_it_pg_collated'
+const pulled = 'strata_it_pg_pulled'
 const context = testApp()
 const base = `/api/c/pg/db/${database}`
 
@@ -49,7 +50,7 @@ type Page = {
 beforeAll(async () => {
     await createPgDatabase(database)
 
-    for (const name of [created, collatedDb, restored]) {
+    for (const name of [created, collatedDb, restored, pulled]) {
         await dropPgDatabase(name)
     }
 }, 120000)
@@ -57,7 +58,7 @@ beforeAll(async () => {
 afterAll(async () => {
     await context.close()
 
-    for (const name of [database, created, collatedDb, restored]) {
+    for (const name of [database, created, collatedDb, restored, pulled]) {
         await dropPgDatabase(name)
     }
 })
@@ -644,6 +645,19 @@ describe('PostgreSQL import', () => {
         expect(await count('notes', restored)).toBe(4)
     })
 
+    it('exports only the structure or only the rows of chosen tables', async () => {
+        const structure = await get(`${base}/export?compression=none&content=structure&table=audit.events`)
+        const data = await get(`${base}/export?compression=none&content=data&table=notes`)
+
+        expect(structure.statusCode, structure.body).toBe(200)
+        expect(structure.body).toContain('CREATE TABLE audit.events')
+        expect(structure.body).not.toContain('CREATE TABLE public.customers')
+        expect(structure.body).not.toMatch(/^COPY /m)
+        expect(data.body).toMatch(/^COPY public\.notes /m)
+        expect(data.body).not.toContain('CREATE TABLE')
+        expect(data.body).not.toContain('public.customers')
+    })
+
     it('imports CSV rows into a table and keeps nothing from a broken file', async () => {
         const csv = 'sku,title,price,tags\nCSV-1,"Imported, quoted",12.50,"{csv,demo}"\nCSV-2,Plain,7,{}\n'
         const response = await upload(`${base}/tables/products/import-csv?confirmed=1`, csv)
@@ -665,5 +679,31 @@ describe('PostgreSQL import', () => {
         expect(generated.statusCode).toBe(400)
         expect(broken.statusCode).toBe(400)
         expect(await count('products WHERE sku IN (\'CSV-4\', \'CSV-5\')')).toBe(0)
+    })
+
+    it('replaces a database with a copy of another one', async () => {
+        await pgQuery(`CREATE DATABASE ${pulled}`)
+        await pgQuery('CREATE TABLE leftover (id int PRIMARY KEY)', [], pulled)
+        const started = await post(`/api/c/pg/db/${pulled}/pull`, {
+            source: 'pg',
+            sourceDatabase: database,
+            confirmText: pulled,
+            importId: 'pg-pull-test',
+        })
+        let state: Record<string, unknown> = {}
+
+        while (state.state === undefined || state.state === 'running') {
+            await new Promise((resolve) => setTimeout(resolve, 50))
+            state = (await get('/api/imports/pg-pull-test')).json()
+        }
+
+        expect(started.statusCode, started.body).toBe(200)
+        expect(state.state, JSON.stringify(state)).toBe('done')
+        const tables = await pgQuery<{
+            name: string
+        }>('SELECT tablename AS name FROM pg_tables WHERE schemaname = \'public\' ORDER BY 1', [], pulled)
+
+        expect(tables.map((row) => row.name)).not.toContain('leftover')
+        expect(await count('customers', pulled)).toBe(await count('customers'))
     })
 })

@@ -15,6 +15,7 @@ const props = defineProps<{
 const emit = defineEmits<{
     'update:modelValue': [value: string]
     run: []
+    format: []
 }>()
 
 const host = ref<HTMLDivElement | null>(null)
@@ -50,6 +51,14 @@ const create = () => {
                     key: 'Mod-Enter',
                     run: () => {
                         emit('run')
+
+                        return true
+                    },
+                },
+                {
+                    key: 'Shift-Alt-f',
+                    run: () => {
+                        emit('format')
 
                         return true
                     },

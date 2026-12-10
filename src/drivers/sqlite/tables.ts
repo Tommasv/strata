@@ -13,8 +13,9 @@ import type {
     TablePlan,
     TableStructure,
 } from '../types.js'
+import { checkedExpression } from '../expression.js'
 import { all, namePattern, removeFile, type SqliteClient } from './client.js'
-import { copiedColumns, copyTarget } from '../copyTable.js'
+import { assertSameDatabase, copiedColumns, copyTarget } from '../copyTable.js'
 import { checkCreateTable } from '../createTable.js'
 import { databaseExists, listForeignKeys, listTables } from './introspect.js'
 import { literal, quote } from './sql.js'
@@ -209,6 +210,15 @@ const defaultSql = (spec: ColumnSpec): string | null => {
 }
 
 const columnDefinition = (spec: ColumnSpec, primaryKey: boolean): string => {
+    if (spec.generated) {
+        return [
+            identifier(spec.name, 'column'),
+            columnType(spec),
+            `GENERATED ALWAYS AS (${checkedExpression(spec.generated.expression, 'generation expression')})`,
+            spec.generated.stored ? 'STORED' : 'VIRTUAL',
+        ].join(' ')
+    }
+
     const fallback = defaultSql(spec)
 
     return [
@@ -345,8 +355,13 @@ export const planAlter = (client: SqliteClient, database: string, structure: Tab
     switch (request.operation) {
         case 'addColumn': {
             const last = structure.columns.at(-1)?.name ?? null
+            const elsewhere = request.column.after !== null && request.column.after !== last
 
-            if (request.column.after !== null && request.column.after !== last) {
+            if (request.column.generated && (request.column.generated.stored || elsewhere)) {
+                throw new InvalidRequestError('SQLite adds only virtual generated columns, at the end of the table')
+            }
+
+            if (elsewhere) {
                 return rebuildPlan(structure, {
                     triggers,
                     columns: withPosition(specs(), request.column),
@@ -359,6 +374,10 @@ export const planAlter = (client: SqliteClient, database: string, structure: Tab
         }
 
         case 'modifyColumn': {
+            if (request.column.generated) {
+                throw new InvalidRequestError('SQLite cannot turn a column into a generated one; add a new column')
+            }
+
             const current = specOf(structure, request.original)
             const rest = specs().filter((spec) => spec.name !== request.original)
             const position = specs().findIndex((spec) => spec.name === request.original)
@@ -475,6 +494,9 @@ export const planAlter = (client: SqliteClient, database: string, structure: Tab
             return plan([`ALTER TABLE ${table} RENAME TO ${identifier(name, 'table')}`])
         }
 
+        case 'addCheck':
+        case 'dropCheck':
+            throw new InvalidRequestError('SQLite cannot change CHECK constraints of an existing table')
         case 'changeEngine':
         case 'convertCollation':
         case 'setTableComment':
@@ -482,6 +504,8 @@ export const planAlter = (client: SqliteClient, database: string, structure: Tab
             throw new InvalidRequestError('SQLite tables have no storage engine, collation, comment or '
                 + 'AUTO_INCREMENT setting')
         case 'copyTable': {
+            assertSameDatabase(database, request.database)
+
             const name = copyTarget(structure, request.name)
             const copy = identifier(name, 'table')
             const [definition] = all<{

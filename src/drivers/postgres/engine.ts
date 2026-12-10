@@ -17,12 +17,14 @@ import { applyMutation, changeFilteredRows, insertRows, previewFilteredChange, p
 import { createPostgresLive } from './live.js'
 import { createPostgresSlowLog } from './slow.js'
 import { serverOverview } from './overview.js'
+import { killProcess, listProcesses } from './processes.js'
 import { serverStatus, serverVariables } from './server.js'
 import { runPostgresBatch } from './query.js'
 import { searchDatabase } from './search.js'
 import { literal, quote } from './sql.js'
 import { createStates } from './states.js'
 import { dumpDatabase, exportRows, importCsv, importSql } from './transfer.js'
+import { previewReplace, runReplace } from './replace.js'
 
 export type PostgresEngine = Engine & {
     kind: 'postgres'
@@ -52,6 +54,7 @@ export const createPostgresEngine = (config: ConnectionConfig): PostgresEngine =
             anonymize: true,
             ignoreForeignKeys: true,
             slowQueries: true,
+            processes: true,
         },
         listDatabases: () => listDatabases(client),
         databaseExists: (database) => databaseExists(client, database),
@@ -98,6 +101,8 @@ export const createPostgresEngine = (config: ConnectionConfig): PostgresEngine =
         dropDatabaseSql,
         dropDatabase: (database) => dropDatabase(client, database),
         searchDatabase: (database, term, exact, timeout) => searchDatabase(client, database, term, exact, timeout),
+        previewReplace: (database, request, timeout) => previewReplace(client, database, request, timeout),
+        runReplace: (database, request, timeout) => runReplace(client, database, request, timeout),
         runBatch: (request, timeout, rowLimit) => runPostgresBatch(client, request, timeout, rowLimit),
         insertStatement: (table, columns, values) => `INSERT INTO ${quote(table)} (${columns.map(quote).join(', ')})`
             + ` VALUES (${values.map(literal).join(', ')});`,
@@ -105,7 +110,7 @@ export const createPostgresEngine = (config: ConnectionConfig): PostgresEngine =
             rowFormat),
         importCsv: (database, structure, input) => importCsv(client, database, structure, input),
         importSql: (database, input, onProgress) => importSql(client, database, input, onProgress),
-        dumpDatabase: (database, compression) => dumpDatabase(client, database, compression),
+        dumpDatabase: (database, compression, options) => dumpDatabase(client, database, compression, options),
         advise: (request, timeout, threshold) => advise(client, request, timeout, threshold),
         tryIndex: (database, indexSql) => tryIndex(client, database, indexSql),
         dropIndex: (database, table, indexName) => dropIndex(client, database, table, indexName),
@@ -116,6 +121,8 @@ export const createPostgresEngine = (config: ConnectionConfig): PostgresEngine =
         serverOverview: async () => serverOverview(client, await states.list()),
         serverVariables: () => serverVariables(client),
         serverStatus: () => serverStatus(client),
+        processes: () => listProcesses(client),
+        killProcess: (id, connection) => killProcess(client, id, connection),
         states,
         live,
         slowLog,

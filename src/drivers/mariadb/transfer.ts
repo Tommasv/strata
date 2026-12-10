@@ -4,7 +4,16 @@ import { pipeline } from 'node:stream/promises'
 import { createGunzip, createGzip, createZstdCompress, createZstdDecompress } from 'node:zlib'
 import { format, type SqlValue } from 'mysql2'
 import { qualified, quoteIdentifier } from '../../sql.js'
-import type { Compression, Filter, ImportProgress, ImportResult, RowFormat, TableStructure } from '../types.js'
+import {
+    wholeDump,
+    type Compression,
+    type DumpOptions,
+    type Filter,
+    type ImportProgress,
+    type ImportResult,
+    type RowFormat,
+    type TableStructure,
+} from '../types.js'
 import { buildWhere, InvalidRequestError } from './browse.js'
 import { coreOf, normalizeValue, withConnection, type Client } from './client.js'
 
@@ -109,18 +118,28 @@ const connectionArguments = (client: Client): string[] => [
     `--user=${client.config.user}`,
 ]
 
-export const dumpDatabase = (client: Client, database: string, compression: Compression): Readable => {
+export const dumpArguments = (database: string, options: DumpOptions): string[] => [
+    '--single-transaction',
+    '--quick',
+    '--hex-blob',
+    '--skip-lock-tables',
+    ...options.content === 'data' ? ['--no-create-info', '--skip-triggers'] : ['--triggers'],
+    ...options.content === 'structure' ? ['--no-data'] : [],
+    ...options.content !== 'data' && options.tables === null ? ['--routines', '--events'] : [],
+    ...options.tables === null
+        ? ['--databases', database]
+        : [database, ...options.tables.map((table) => table.name)],
+]
+
+export const dumpDatabase = (
+    client: Client,
+    database: string,
+    compression: Compression,
+    options: DumpOptions = wholeDump,
+): Readable => {
     const dump = spawn('mariadb-dump', [
         ...connectionArguments(client),
-        '--single-transaction',
-        '--quick',
-        '--routines',
-        '--triggers',
-        '--events',
-        '--hex-blob',
-        '--skip-lock-tables',
-        '--databases',
-        database,
+        ...dumpArguments(database, options),
     ], {
         env: clientEnvironment(client),
         stdio: ['ignore', 'pipe', 'pipe'],

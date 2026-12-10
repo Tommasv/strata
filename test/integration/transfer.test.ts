@@ -6,6 +6,7 @@ const database = 'strata_it_transfer'
 const copy = 'strata_it_transfer_copy'
 const anonymized = 'strata_it_transfer_anon'
 const chunked = 'strata_it_transfer_chunks'
+const pulled = 'strata_it_transfer_pulled'
 const people = [
     'CREATE TABLE people (id int PRIMARY KEY, email varchar(190), full_name varchar(120), phone varchar(32),',
     '    note text);',
@@ -66,6 +67,8 @@ beforeAll(async () => {
     await query(`CREATE DATABASE ${anonymized} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`)
     await dropDatabase(chunked)
     await query(`CREATE DATABASE ${chunked} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`)
+    await dropDatabase(pulled)
+    await query(`CREATE DATABASE ${pulled} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`)
 })
 
 afterAll(async () => {
@@ -74,6 +77,7 @@ afterAll(async () => {
     await dropDatabase(copy)
     await dropDatabase(anonymized)
     await dropDatabase(chunked)
+    await dropDatabase(pulled)
 })
 
 describe('export and import', () => {
@@ -85,9 +89,8 @@ describe('export and import', () => {
         })
         expect(dump.statusCode).toBe(200)
         expect(dump.headers['content-disposition']).toMatch(/strata_it_transfer-.*\.sql\.gz/)
+        const before = await fingerprint(database)
         const sql = gunzipSync(dump.rawPayload).toString('utf8')
-            .replace(/^CREATE DATABASE .*$/m, '')
-            .replace(/^USE .*$/m, '')
 
         const unconfirmed = await context.app.inject({
             method: 'POST',
@@ -109,9 +112,11 @@ describe('export and import', () => {
             payload: Buffer.from(sql),
         })
 
+        expect(sql).toMatch(/^USE `strata_it_transfer`;/m)
         expect(unconfirmed.statusCode).toBe(409)
         expect(imported.statusCode, imported.body).toBe(200)
         const source = await fingerprint(database)
+        expect(source).toEqual(before)
         const target = await fingerprint(copy)
         expect(Object.keys(target)).toEqual(Object.keys(source))
 
@@ -315,5 +320,116 @@ describe('export and import', () => {
         ])
         expect(broken.statusCode).toBe(400)
         expect(after).toHaveLength(0)
+    })
+
+    it('replaces a database with a copy from another connection', async () => {
+        await query(`CREATE TABLE ${pulled}.leftover (id int PRIMARY KEY)`)
+        const pull = (body: Record<string, unknown>) => send('POST', `/api/c/it/db/${pulled}/pull`, {
+            source: 'ro',
+            sourceDatabase: database,
+            importId: `pull-${Math.random().toString(36).slice(2)}`,
+            ...body,
+        })
+        const unconfirmed = await pull({})
+        const otherKind = await pull({
+            source: 'pg',
+            sourceDatabase: 'postgres',
+            confirmText: pulled,
+        })
+        const itself = await pull({
+            source: 'it',
+            sourceDatabase: pulled,
+            confirmText: pulled,
+        })
+        const unknown = await pull({
+            source: 'nowhere',
+            confirmText: pulled,
+        })
+        const intoReadOnly = await send('POST', `/api/c/ro/db/${pulled}/pull`, {
+            source: 'it',
+            sourceDatabase: database,
+            importId: 'pull-read-only',
+            confirmText: pulled,
+        })
+        const started = await pull({
+            confirmText: pulled,
+            saveState: true,
+        })
+        const state = await finished(started.json().importId)
+        const states = (await send('GET', `/api/c/it/db/${pulled}/snapshots`)).json() as {
+            snapshots: Array<{
+                id: string
+                name: string
+            }>
+        }
+
+        expect(unconfirmed.statusCode).toBe(409)
+        expect(otherKind.statusCode).toBe(400)
+        expect(otherKind.json().error).toMatch(/same kind/)
+        expect(itself.statusCode).toBe(400)
+        expect(unknown.statusCode).toBe(404)
+        expect(intoReadOnly.statusCode).toBe(403)
+        expect(started.statusCode, started.body).toBe(200)
+        expect(state.state, JSON.stringify(state)).toBe('done')
+        expect(await fingerprint(pulled)).toEqual(await fingerprint(database))
+        expect(states.snapshots.map((item) => item.name)).toContain(`Before copying ${database} from Read only`)
+
+        for (const saved of states.snapshots) {
+            const removed = await send('POST', `/api/c/it/db/${pulled}/snapshots/${saved.id}/delete`, {
+                confirmed: true,
+            })
+            expect(removed.statusCode, removed.body).toBe(200)
+        }
+    })
+
+    it('copies a table into another database of the same server', async () => {
+        const change = (target: string) => send('POST', `/api/c/it/db/${database}/tables/settings/alter`, {
+            change: {
+                operation: 'copyTable',
+                name: 'settings',
+                withData: true,
+                database: target,
+            },
+            confirmed: true,
+        })
+        const copied = await change(chunked)
+        const missing = await change('strata_it_nowhere')
+        const outside = await change('mysql')
+        const rows = await query<{
+            total: number
+        }>(`SELECT (SELECT COUNT(*) FROM ${chunked}.settings) - (SELECT COUNT(*) FROM ${database}.settings) AS total`)
+
+        expect(copied.statusCode, copied.body).toBe(200)
+        expect(copied.json().sql).toContain(`CREATE TABLE \`${chunked}\`.\`settings\` LIKE`)
+        expect(rows[0].total).toBe(0)
+        expect(missing.statusCode).toBe(404)
+        expect(outside.statusCode).toBe(403)
+        await query(`DROP TABLE ${chunked}.settings`)
+    })
+
+    it('exports only the structure, only the rows or only the chosen tables', async () => {
+        const dump = (query: string) => send('GET', `/api/c/it/db/${database}/export?compression=none&${query}`)
+        const structure = await dump('content=structure')
+        const data = await dump('content=data&table=settings&table=customers')
+        const single = await dump('table=settings')
+        const unknown = await dump('table=nowhere')
+        const wrong = await dump('content=everything')
+
+        expect(structure.statusCode).toBe(200)
+        expect(structure.headers['content-disposition']).toMatch(/strata_it_transfer-structure-.*\.sql"/)
+        expect(structure.body).toContain('CREATE TABLE `customers`')
+        expect(structure.body).not.toMatch(/^INSERT INTO/m)
+        expect(structure.body).toContain('CREATE DEFINER')
+        expect(data.body).not.toContain('CREATE TABLE')
+        expect(data.body).not.toContain('TRIGGER')
+        expect(data.body).toContain('INSERT INTO `settings`')
+        expect(data.body).toContain('INSERT INTO `customers`')
+        expect(data.body).not.toContain('INSERT INTO `orders`')
+        expect(single.headers['content-disposition']).toMatch(/strata_it_transfer-settings-/)
+        expect(single.body).toContain('CREATE TABLE `settings`')
+        expect(single.body).not.toContain('CREATE TABLE `customers`')
+        expect(single.body).not.toMatch(/^USE /m)
+        expect(unknown.statusCode).toBe(404)
+        expect(wrong.statusCode).toBe(400)
     })
 })

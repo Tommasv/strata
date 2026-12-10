@@ -1,16 +1,18 @@
 <script setup lang="ts">
-import { ChevronDown, Columns3, KeyRound, Link2, X } from 'lucide-vue-next'
+import { ChevronDown, Columns3, KeyRound, Link2, ShieldCheck, X } from 'lucide-vue-next'
 import { computed, ref } from 'vue'
 import type { Column, EngineKind, TableStructure, TableSummary } from '../api'
-import { defaultKindOf, isAutoIncrement, unquote } from '../columnSpec'
+import { defaultKindOf, generationOf, isAutoIncrement, unquote } from '../columnSpec'
 import { columnTypes } from '../columnTypes'
+
+export type StructureMode = 'addColumn' | 'modifyColumn' | 'addIndex' | 'addForeignKey' | 'addCheck'
 
 export type StructureChange = Record<string, unknown> & {
     operation: string
 }
 
 const props = defineProps<{
-    mode: 'addColumn' | 'modifyColumn' | 'addIndex' | 'addForeignKey'
+    mode: StructureMode
     structure: TableStructure
     column: Column | null
     tables: TableSummary[]
@@ -34,6 +36,15 @@ const kind = ref(defaultKindOf(editing?.defaultValue ?? null))
 const value = ref(kind.value === 'null' ? '' : unquote(editing?.defaultValue ?? null))
 const autoIncrement = ref(editing !== null && isAutoIncrement(editing))
 const comment = ref(editing?.comment ?? '')
+const generation = editing === null ? null : generationOf(editing)
+const computedValue = ref(generation !== null)
+const expression = ref(generation?.expression ?? '')
+const stored = ref(generation?.stored ?? (postgres || editing !== null))
+const canGenerate = editing === null || props.engine === 'mariadb' || generation !== null
+const fixedStorage = sqlite || editing !== null
+const keepsGeneration = generation !== null && ! generation.stored && ! postgres
+const checkName = ref(`${props.structure.table.name.split('.').at(-1)}_check`.slice(0, postgres ? 63 : 64))
+const checkExpression = ref('')
 const previous = props.structure.columns.findIndex((item) => item.name === editing?.name)
 const after = ref<string | null>(editing === null
     ? props.structure.columns.at(-1)?.name ?? null
@@ -56,6 +67,7 @@ const titles = {
     modifyColumn: `Edit column ${editing?.name ?? ''}`,
     addIndex: 'Add index',
     addForeignKey: 'Add foreign key',
+    addCheck: 'Add check',
 }
 const valid = computed(() => {
     if (props.mode === 'addIndex') {
@@ -66,7 +78,32 @@ const valid = computed(() => {
         return keyColumn.value !== '' && referencedTable.value !== '' && referencedColumn.value !== ''
     }
 
+    if (props.mode === 'addCheck') {
+        return checkName.value.trim() !== '' && checkExpression.value.trim() !== ''
+    }
+
     return name.value.trim() !== '' && type.value.trim() !== ''
+        && (! computedValue.value || expression.value.trim() !== '')
+})
+
+const storageHint = computed(() => {
+    if (sqlite) {
+        return 'SQLite adds only virtual columns to an existing table'
+    }
+
+    if (editing !== null && generation === null) {
+        return 'An existing column can become only a stored generated column'
+    }
+
+    if (fixedStorage) {
+        return 'The kind of an existing generated column cannot change'
+    }
+
+    if (postgres) {
+        return stored.value ? 'Computed on write and kept on disk' : 'Computed on read; needs PostgreSQL 18'
+    }
+
+    return stored.value ? 'Computed on write and kept on disk' : 'Computed on read, takes no space'
 })
 
 const toggleIndexColumn = (column: string) => {
@@ -105,15 +142,31 @@ const submit = () => {
         return
     }
 
+    if (props.mode === 'addCheck') {
+        emit('submit', {
+            operation: 'addCheck',
+            name: checkName.value.trim(),
+            expression: checkExpression.value.trim(),
+        })
+
+        return
+    }
+
     const column = {
         name: name.value.trim(),
         type: type.value.trim(),
         nullable: nullable.value,
-        defaultKind: kind.value,
-        defaultValue: value.value,
-        autoIncrement: autoIncrement.value,
+        defaultKind: computedValue.value ? 'none' : kind.value,
+        defaultValue: computedValue.value ? '' : value.value,
+        autoIncrement: ! computedValue.value && autoIncrement.value,
         comment: comment.value,
         after: after.value,
+        generated: computedValue.value
+            ? {
+                expression: expression.value.trim(),
+                stored: stored.value,
+            }
+            : null,
     }
     emit('submit', props.mode === 'addColumn'
         ? {
@@ -135,6 +188,7 @@ const submit = () => {
                 <span class="dialog-icon">
                     <KeyRound v-if="mode === 'addIndex'" class="icon" />
                     <Link2 v-else-if="mode === 'addForeignKey'" class="icon" />
+                    <ShieldCheck v-else-if="mode === 'addCheck'" class="icon" />
                     <Columns3 v-else class="icon" />
                 </span>
                 <div>
@@ -176,7 +230,54 @@ const submit = () => {
                         </datalist>
                     </label>
                 </div>
-                <div class="grid-2">
+                <div v-if="canGenerate" class="segmented">
+                    <button
+                        type="button"
+                        :class="{ active: ! computedValue }"
+                        :disabled="keepsGeneration"
+                        :title="keepsGeneration ? 'A virtual column cannot become a plain one; add a new column' : ''"
+                        @click="computedValue = false"
+                    >
+                        Regular column
+                    </button>
+                    <button type="button" :class="{ active: computedValue }" @click="computedValue = true">
+                        Computed (generated)
+                    </button>
+                </div>
+                <template v-if="computedValue">
+                    <label class="field">
+                        <span class="label">Expression</span>
+                        <textarea
+                            v-model="expression"
+                            class="input mono expression"
+                            rows="2"
+                            spellcheck="false"
+                            placeholder="price * quantity"
+                        />
+                    </label>
+                    <div class="storage">
+                        <div class="segmented">
+                            <button
+                                type="button"
+                                :class="{ active: ! stored }"
+                                :disabled="fixedStorage && stored"
+                                @click="stored = false"
+                            >
+                                Virtual
+                            </button>
+                            <button
+                                type="button"
+                                :class="{ active: stored }"
+                                :disabled="fixedStorage && ! stored"
+                                @click="stored = true"
+                            >
+                                Stored
+                            </button>
+                        </div>
+                        <span class="faint small">{{ storageHint }}</span>
+                    </div>
+                </template>
+                <div v-else class="grid-2">
                     <label class="field">
                         <span class="label">Default</span>
                         <span class="select">
@@ -223,7 +324,7 @@ const submit = () => {
                         <input v-model="nullable" type="checkbox"><span class="track" />Nullable
                     </label>
                     <label
-                        v-if="! sqlite"
+                        v-if="! sqlite && ! computedValue"
                         class="switch"
                     >
                         <input v-model="autoIncrement" type="checkbox"><span class="track" />
@@ -347,6 +448,24 @@ const submit = () => {
                     </label>
                 </div>
                 <p class="faint small">Name: <span class="mono">{{ keyName }}</span></p>
+            </template>
+
+            <template v-if="mode === 'addCheck'">
+                <label class="field">
+                    <span class="label">Name</span>
+                    <input v-model="checkName" class="input mono" autocomplete="off" spellcheck="false">
+                </label>
+                <label class="field">
+                    <span class="label">Condition every row must meet</span>
+                    <textarea
+                        v-model="checkExpression"
+                        class="input mono expression"
+                        rows="3"
+                        spellcheck="false"
+                        placeholder="price >= 0 AND discount <= price"
+                    />
+                </label>
+                <p class="faint small">Existing rows must meet it too, or the database refuses the change.</p>
             </template>
 
             <div class="actions">
@@ -482,6 +601,18 @@ h3 {
     background: var(--accent);
     color: #fff;
     font-size: 10px;
+}
+
+.expression {
+    min-height: 56px;
+    resize: vertical;
+}
+
+.storage {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
 }
 
 .actions {

@@ -10,6 +10,7 @@ import { newSalt, type AnonymizeResult } from '../anonymize.js'
 import { applyRules, sampleColumns } from './anonymize.js'
 import { importAnonymized } from './anonymizedImport.js'
 import { countRows, readRows, referencingRows, valueCounts, valueRange } from './browse.js'
+import { killProcess, listProcesses } from './processes.js'
 import { createClient, select, useDatabase, withConnection, type Client } from './client.js'
 import { duplicateDatabase, renameDatabase, retargetSnapshots } from './copy.js'
 import { createDatabase, listCollations } from './databases.js'
@@ -40,6 +41,7 @@ import {
     type Snapshot,
 } from './snapshots.js'
 import { dumpDatabase, exportRows, importCsv, importSql } from './transfer.js'
+import { previewReplace, runReplace } from './replace.js'
 
 export type MariadbEngine = Engine & {
     kind: 'mariadb'
@@ -151,6 +153,7 @@ export const createMariadbEngine = (config: ConnectionConfig): MariadbEngine => 
             anonymize: true,
             ignoreForeignKeys: true,
             slowQueries: true,
+            processes: true,
         },
         listDatabases: () => listDatabases(client),
         databaseExists: (database) => databaseExists(client, database),
@@ -201,6 +204,8 @@ export const createMariadbEngine = (config: ConnectionConfig): MariadbEngine => 
         dropDatabaseSql,
         dropDatabase: (database) => dropDatabase(client, database),
         searchDatabase: (database, term, exact, timeout) => searchDatabase(client, database, term, exact, timeout),
+        previewReplace: (database, request, timeout) => previewReplace(client, database, request, timeout),
+        runReplace: (database, request, timeout) => runReplace(client, database, request, timeout),
         runBatch: (request, timeout, rowLimit) => runBatch(client, request, timeout, rowLimit),
         insertStatement: (table, columns, values) => format(
             `INSERT INTO ${quoteIdentifier(table)} (${columns.map(quoteIdentifier).join(', ')}) VALUES (?);`,
@@ -209,8 +214,8 @@ export const createMariadbEngine = (config: ConnectionConfig): MariadbEngine => 
         exportRows: (database, structure, filters, rowFormat) => exportRows(client, database, structure, filters,
             rowFormat),
         importCsv: (database, structure, input) => importCsv(client, database, structure, input),
-        importSql: (database, input, onProgress) => importSql(client, database, input, onProgress),
-        dumpDatabase: (database, compression) => dumpDatabase(client, database, compression),
+        importSql: (database, input, onProgress) => importSql(client, database, input, onProgress, true),
+        dumpDatabase: (database, compression, options) => dumpDatabase(client, database, compression, options),
         advise: (request, timeout, threshold) => advise(client, request, timeout, threshold),
         tryIndex: async (database, indexSql) => {
             const match = alterIndexPattern.exec(indexSql.trim())
@@ -249,6 +254,8 @@ export const createMariadbEngine = (config: ConnectionConfig): MariadbEngine => 
         serverOverview: () => serverOverview(client),
         serverVariables: () => serverVariables(client),
         serverStatus: () => serverStatus(client),
+        processes: () => listProcesses(client),
+        killProcess: (id, connection) => killProcess(client, id, connection),
         states: createStates(client),
         live,
         slowLog,

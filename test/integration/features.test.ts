@@ -430,6 +430,116 @@ describe('structure changes', () => {
         expect(typed.statusCode).toBe(200)
         expect(injected.statusCode).toBe(400)
     })
+
+    it('adds, changes and reads generated columns and CHECK constraints', async () => {
+        const generated = (expression: string, stored: boolean) => ({
+            name: 'price_doubled',
+            type: 'decimal(12,2)',
+            nullable: true,
+            defaultKind: 'none',
+            defaultValue: '',
+            autoIncrement: false,
+            comment: '',
+            after: null,
+            generated: {
+                expression,
+                stored,
+            },
+        })
+        const preview = (await post(base, {
+            change: {
+                operation: 'addColumn',
+                column: generated('price * 2', true),
+            },
+            preview: true,
+        })).json()
+        const added = await post(base, {
+            change: {
+                operation: 'addColumn',
+                column: generated('price * 2', true),
+            },
+            confirmed: true,
+        })
+        const changed = await post(base, {
+            change: {
+                operation: 'modifyColumn',
+                original: 'price_doubled',
+                column: generated('price * 3', true),
+            },
+            confirmed: true,
+        })
+        const virtual = await post(base, {
+            change: {
+                operation: 'modifyColumn',
+                original: 'price_doubled',
+                column: generated('price * 3', false),
+            },
+            preview: true,
+        })
+        const check = await post(base, {
+            change: {
+                operation: 'addCheck',
+                name: 'products_price_positive',
+                expression: 'price >= 0',
+            },
+            confirmed: true,
+        })
+        const injected = await post(base, {
+            change: {
+                operation: 'addCheck',
+                name: 'broken',
+                expression: 'price >= 0); DROP TABLE orders; --',
+            },
+            confirmed: true,
+        })
+        const structure = (await get(`/api/c/it/db/${source}/tables/products`)).json() as {
+            columns: Array<{
+                name: string
+                extra: string
+                expression?: string
+            }>
+            checks: Array<{
+                name: string
+                expression: string
+            }>
+        }
+        const doubled = structure.columns.find((item) => item.name === 'price_doubled')
+        const dropped = await post(base, {
+            change: {
+                operation: 'dropCheck',
+                name: 'products_price_positive',
+            },
+            confirmed: true,
+        })
+        const removed = await post(base, {
+            change: {
+                operation: 'dropColumn',
+                column: 'price_doubled',
+            },
+            confirmText: 'products',
+        })
+        const after = (await get(`/api/c/it/db/${source}/tables/products`)).json() as {
+            checks: unknown[]
+        }
+
+        expect(preview.sql).toBe(`ALTER TABLE \`${source}\`.\`products\` ADD COLUMN \`price_doubled\` decimal(12,2) `
+            + 'GENERATED ALWAYS AS (price * 2) STORED')
+        expect(added.statusCode, added.body).toBe(200)
+        expect(changed.statusCode, changed.body).toBe(200)
+        expect(virtual.statusCode).toBe(400)
+        expect(check.statusCode, check.body).toBe(200)
+        expect(injected.statusCode).toBe(400)
+        expect(doubled?.extra).toMatch(/STORED GENERATED/i)
+        expect(doubled?.expression).toMatch(/`price` \* 3/)
+        expect(structure.columns.find((item) => item.name === 'price_with_vat')?.expression).toMatch(/price/)
+        expect(structure.checks).toEqual([{
+            name: 'products_price_positive',
+            expression: '`price` >= 0',
+        }])
+        expect(dropped.statusCode, dropped.body).toBe(200)
+        expect(removed.statusCode, removed.body).toBe(200)
+        expect(after.checks).toEqual([])
+    })
 })
 
 describe('new tables', () => {

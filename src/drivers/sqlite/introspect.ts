@@ -182,6 +182,61 @@ const primaryKeyOf = (rows: ColumnRow[]): string[] => rows.filter((row) => row.p
 const isRowidAlias = (rows: ColumnRow[], row: ColumnRow): boolean => row.pk > 0
     && primaryKeyOf(rows).length === 1 && row.type.toLowerCase() === 'integer'
 
+const escapedName = (name: string): string => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+const closingParenthesis = (sql: string, from: number): number => {
+    let depth = 0
+
+    for (let index = from; index < sql.length; index++) {
+        if (sql[index] === '(') {
+            depth++
+        } else if (sql[index] === ')') {
+            depth--
+        }
+
+        if (depth === 0) {
+            return index
+        }
+    }
+
+    return -1
+}
+
+const generationOf = (createSql: string, name: string): {
+    expression?: string
+} => {
+    const escaped = escapedName(name)
+    const start = new RegExp(`[(,]\\s*(?:"${escaped.replaceAll('"', '""')}"|\`${escaped}\`|\\[${escaped}\\]`
+        + `|${escaped}(?=\\s))`, 'i').exec(createSql)
+
+    if (start === null) {
+        return {}
+    }
+
+    let index = start.index + start[0].length
+
+    while (index < createSql.length && createSql[index] !== ',' && createSql[index] !== ')') {
+        const generated = /^AS\s*\(/i.exec(createSql.slice(index, index + 40))
+
+        if (generated !== null && /\s/.test(createSql[index - 1])) {
+            const open = index + generated[0].length - 1
+            const close = closingParenthesis(createSql, open)
+
+            return close < 0 ? {} : {
+                expression: createSql.slice(open + 1, close).trim(),
+            }
+        }
+
+        index = createSql[index] === '(' ? closingParenthesis(createSql, index) + 1 : index + 1
+
+        if (index === 0) {
+            return {}
+        }
+    }
+
+    return {}
+}
+
 const mapColumns = (rows: ColumnRow[], keys: Map<string, string>, createSql: string): Column[] => rows
     .map((row, index) => ({
         name: row.name,
@@ -195,6 +250,7 @@ const mapColumns = (rows: ColumnRow[], keys: Map<string, string>, createSql: str
             ? /\bautoincrement\b/i.test(createSql) ? 'auto_increment' : 'auto_increment rowid'
             : row.hidden === 2 ? 'VIRTUAL GENERATED' : row.hidden === 3 ? 'STORED GENERATED' : '',
         generated: row.hidden === 2 || row.hidden === 3,
+        ...row.hidden > 1 ? generationOf(createSql, row.name) : {},
         collation: null,
         octetLength: lengthOf(row.type),
         comment: '',
@@ -319,6 +375,7 @@ export const describeTable = (client: SqliteClient, database: string, table: str
         primaryKey: object.type === 'table' ? primaryKeyOf(rows) : [],
         foreignKeys: object.type === 'table' ? foreignKeysOf(connection, database, table) : [],
         referencedBy: listForeignKeys(client, database).filter((key) => key.referencedTable === table),
+        checks: [],
         createSql: [`${object.sql ?? ''};`, ...indexSql].join('\n'),
     }
 }

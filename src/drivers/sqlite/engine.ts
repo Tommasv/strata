@@ -36,6 +36,7 @@ import {
     tryIndex,
 } from './tables.js'
 import { dumpDatabase, exportRows, importCsv, importSql } from './transfer.js'
+import { previewReplace, runReplace } from './replace.js'
 
 export type SqliteEngine = Engine & {
     kind: 'sqlite'
@@ -141,6 +142,7 @@ export const createSqliteEngine = (config: ConnectionConfig, dataDir: string): S
             anonymize: false,
             ignoreForeignKeys: true,
             slowQueries: false,
+            processes: false,
         },
         listDatabases: async () => listDatabases(client),
         databaseExists: async (database) => databaseExists(client, database),
@@ -186,6 +188,8 @@ export const createSqliteEngine = (config: ConnectionConfig, dataDir: string): S
         dropDatabaseSql,
         dropDatabase: async (database) => dropDatabase(client, database),
         searchDatabase: async (database, term, exact) => searchDatabase(client, database, term, exact),
+        previewReplace: async (database, request) => previewReplace(client, database, request),
+        runReplace: async (database, request) => runReplace(client, database, request),
         runBatch: async (request, _timeout, rowLimit) => runSqliteBatch(client, request, rowLimit),
         insertStatement: (table, columns, values) => `INSERT INTO ${quote(table)} (${columns.map(quote).join(', ')})`
             + ` VALUES (${values.map(literal).join(', ')});`,
@@ -193,7 +197,7 @@ export const createSqliteEngine = (config: ConnectionConfig, dataDir: string): S
             rowFormat),
         importCsv: (database, structure, input) => importCsv(client, database, structure, input),
         importSql: (database, input, onProgress) => importSql(client, database, input, onProgress),
-        dumpDatabase: (database, compression) => dumpDatabase(client, database, compression),
+        dumpDatabase: (database, compression, options) => dumpDatabase(client, database, compression, options),
         advise: async (request, _timeout, threshold) => advise(client, request, threshold),
         tryIndex: async (database, indexSql) => tryIndex(client, database, indexSql),
         dropIndex: async (database, table, indexName) => dropIndex(client, database, table, indexName),
@@ -206,6 +210,8 @@ export const createSqliteEngine = (config: ConnectionConfig, dataDir: string): S
             metrics: [],
             values: [],
         }),
+        processes: async () => [],
+        killProcess: unavailable('Stopping queries'),
         states,
         slowLog: {
             startNotice: null,

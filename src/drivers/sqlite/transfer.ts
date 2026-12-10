@@ -3,7 +3,16 @@ import { createGunzip, createGzip, createZstdCompress, createZstdDecompress } fr
 import { InvalidRequestError } from '../errors.js'
 import { parseCsv, peekCompression } from '../mariadb/transfer.js'
 import { statementTable } from '../postgres/script.js'
-import type { Compression, Filter, ImportProgress, ImportResult, RowFormat, TableStructure } from '../types.js'
+import {
+    wholeDump,
+    type Compression,
+    type DumpOptions,
+    type Filter,
+    type ImportProgress,
+    type ImportResult,
+    type RowFormat,
+    type TableStructure,
+} from '../types.js'
 import { buildWhere } from './browse.js'
 import { all, bindable, type Connection, type SqliteClient } from './client.js'
 import { literal, quote, splitSqliteStatements } from './sql.js'
@@ -74,20 +83,26 @@ export const exportRows = (
 const hasSequence = (connection: Connection): boolean => all(connection,
     'SELECT 1 FROM sqlite_schema WHERE name = \'sqlite_sequence\'').length > 0
 
-const dumpLines = function* (connection: Connection): Generator<string> {
+const dumpLines = function* (connection: Connection, options: DumpOptions): Generator<string> {
+    const chosen = options.tables === null ? null : new Set(options.tables.map((table) => table.name))
     const objects = all<{
         type: string
         name: string
+        table: string
         sql: string
-    }>(connection, `SELECT type, name, sql FROM sqlite_schema WHERE sql IS NOT NULL
+    }>(connection, `SELECT type, name, tbl_name AS "table", sql FROM sqlite_schema WHERE sql IS NOT NULL
         AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY type = 'table' DESC, rowid`)
+        .filter((item) => chosen === null || chosen.has(item.table))
+    const structure = options.content !== 'data'
 
     yield 'PRAGMA foreign_keys = OFF;\nBEGIN TRANSACTION;\n'
 
     for (const object of objects.filter((item) => item.type === 'table')) {
-        yield `${object.sql};\n`
+        if (structure) {
+            yield `${object.sql};\n`
+        }
 
-        if (/^create\s+virtual\b/i.test(object.sql)) {
+        if (/^create\s+virtual\b/i.test(object.sql) || options.content === 'structure') {
             continue
         }
 
@@ -108,23 +123,29 @@ const dumpLines = function* (connection: Connection): Generator<string> {
             name: string
             seq: number
         }>(connection, 'SELECT name, seq FROM sqlite_sequence')
+            .filter((sequence) => options.content === 'all' && (chosen === null || chosen.has(sequence.name)))
         : []
 
     for (const sequence of sequences) {
         yield `INSERT INTO sqlite_sequence (name, seq) VALUES (${literal(sequence.name)}, ${sequence.seq});\n`
     }
 
-    for (const object of objects.filter((item) => item.type !== 'table')) {
+    for (const object of objects.filter((item) => structure && item.type !== 'table')) {
         yield `${object.sql};\n`
     }
 
     yield 'COMMIT;\n'
 }
 
-export const dumpDatabase = (client: SqliteClient, database: string, compression: Compression): Readable => {
+export const dumpDatabase = (
+    client: SqliteClient,
+    database: string,
+    compression: Compression,
+    options: DumpOptions = wholeDump,
+): Readable => {
     const connection = client.read(database)
     const source = Readable.from((function* () {
-        for (const line of dumpLines(connection)) {
+        for (const line of dumpLines(connection, options)) {
             yield line
         }
     })())

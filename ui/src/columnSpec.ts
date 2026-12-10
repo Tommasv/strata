@@ -11,6 +11,10 @@ export type ColumnSpec = {
     autoIncrement: boolean
     comment: string
     after: string | null
+    generated: {
+        expression: string
+        stored: boolean
+    } | null
 }
 
 export const defaultKindOf = (value: string | null): DefaultKind => {
@@ -40,6 +44,13 @@ export const isAutoIncrement = (column: Column): boolean => column.extra.include
 
 export const movable = (column: Column): boolean => ! column.generated && ! /on update/i.test(column.extra)
 
+export const generationOf = (column: Column): ColumnSpec['generated'] => column.expression === undefined
+    ? null
+    : {
+        expression: column.expression,
+        stored: /stored/i.test(column.extra),
+    }
+
 export const columnSpecOf = (column: Column, after: string | null): ColumnSpec => {
     const kind = defaultKindOf(column.defaultValue)
 
@@ -52,5 +63,6 @@ export const columnSpecOf = (column: Column, after: string | null): ColumnSpec =
         autoIncrement: isAutoIncrement(column),
         comment: column.comment,
         after,
+        generated: generationOf(column),
     }
 }

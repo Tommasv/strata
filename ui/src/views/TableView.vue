@@ -21,6 +21,7 @@ import {
     PenLine,
     Plus,
     Rows3,
+    ShieldCheck,
     Table2,
     Trash2,
     Undo2,
@@ -60,7 +61,7 @@ import DangerDialog from '../components/DangerDialog.vue'
 import GenerateDialog from '../components/GenerateDialog.vue'
 import RelationGraph from '../components/RelationGraph.vue'
 import RowField from '../components/RowField.vue'
-import StructureDialog, { type StructureChange } from '../components/StructureDialog.vue'
+import StructureDialog, { type StructureChange, type StructureMode } from '../components/StructureDialog.vue'
 import TableOperations from '../components/TableOperations.vue'
 import { askConfirmation } from '../confirm'
 import { dateKindOf } from '../dateInput'
@@ -88,7 +89,7 @@ import {
 import { foreignLabels } from '../foreignLabels'
 import { bytes, cell, count } from '../format'
 import { formatRows, type CopyFormat } from '../rowCopy'
-import { engineOf, featuresOf } from '../state'
+import { engineOf, featuresOf, loadDatabases, state } from '../state'
 import {
     emptyState,
     sameState,
@@ -1751,7 +1752,7 @@ const cancelEdit = () => {
 
 const saveBeforeAlter = ref(true)
 const altering = ref<string | null>(null)
-const structureMode = ref<'addColumn' | 'modifyColumn' | 'addIndex' | 'addForeignKey' | null>(null)
+const structureMode = ref<StructureMode | null>(null)
 const structureColumn = ref<Column | null>(null)
 const allTables = ref<TableSummary[]>([])
 const engine = computed(() => engineOf(connection))
@@ -2027,33 +2028,64 @@ const confirmRename = async () => {
 const copying = ref<{
     name: string
     withData: boolean
+    database: string
 } | null>(null)
+const copyDatabases = computed(() => engine.value === 'mariadb'
+    ? (state.databases[connection] ?? []).map((item) => item.name)
+    : [])
 
-const startCopy = () => {
+const startCopy = async () => {
     renaming.value = null
     copying.value = {
         name: `${table}_copy`,
         withData: true,
+        database,
+    }
+
+    if (engine.value === 'mariadb' && state.databases[connection] === undefined) {
+        await loadDatabases(connection)
     }
 }
 
-const confirmCopy = async () => {
-    const name = copying.value?.name.trim() ?? ''
+watch(() => copying.value?.database, (next, previous) => {
+    if (copying.value === null || next === undefined || previous === undefined) {
+        return
+    }
 
-    if (copying.value === null || name === '' || name === table) {
+    if (next !== database && copying.value.name === `${table}_copy`) {
+        copying.value.name = table
+    } else if (next === database && copying.value.name === table) {
+        copying.value.name = `${table}_copy`
+    }
+})
+
+const confirmCopy = async () => {
+    const target = copying.value
+    const name = target?.name.trim() ?? ''
+
+    if (target === null || name === '' || (name === table && target.database === database)) {
         copying.value = null
 
         return
     }
 
+    const elsewhere = target.database !== database
+
     await simpleChange({
         operation: 'copyTable',
         name,
-        withData: copying.value.withData,
+        withData: target.withData,
+        ...elsewhere
+            ? {
+                database: target.database,
+            }
+            : {},
     })
 
     if (error.value === null) {
-        await router.push(`/c/${connection}/db/${database}/t/${renamedTo(name)}`)
+        await router.push(elsewhere
+            ? `/c/${connection}/db/${target.database}/t/${name}`
+            : `/c/${connection}/db/${database}/t/${renamedTo(name)}`)
     }
 
     copying.value = null
@@ -2134,7 +2166,7 @@ const columnDropClass = (column: string) => columnDrop.value?.column === column
     : undefined
 
 const openStructure = async (
-    mode: 'addColumn' | 'modifyColumn' | 'addIndex' | 'addForeignKey',
+    mode: StructureMode,
     column: Column | null,
 ) => {
     if (mode === 'addForeignKey' && allTables.value.length === 0) {
@@ -3289,6 +3321,14 @@ onMounted(async () => {
                     <button type="button" class="btn ghost" @click="renaming = null">Cancel</button>
                 </form>
                 <form v-else-if="copying !== null" class="rename" @submit.prevent="confirmCopy">
+                    <span v-if="copyDatabases.length > 1" class="select">
+                        <select v-model="copying.database" aria-label="Database of the copy">
+                            <option v-for="name in copyDatabases" :key="name" :value="name">
+                                {{ name === database ? `${name} (this database)` : name }}
+                            </option>
+                        </select>
+                        <ChevronDown class="icon-sm chevron" />
+                    </span>
                     <input
                         v-model="copying.name"
                         class="input mono"
@@ -3375,7 +3415,10 @@ onMounted(async () => {
                                 </td>
                                 <td class="mono column-type">{{ column.columnType }}</td>
                                 <td>{{ column.nullable ? 'yes' : '' }}</td>
-                                <td class="mono muted">{{ column.defaultValue }}</td>
+                                <td v-if="column.expression !== undefined" class="mono generated-as">
+                                    <span class="faint">AS</span> {{ column.expression }}
+                                </td>
+                                <td v-else class="mono muted">{{ column.defaultValue }}</td>
                                 <td class="muted">{{ column.extra }}</td>
                                 <td class="muted">{{ column.comment }}</td>
                                 <td v-if="canAlter" class="row-actions">
@@ -3485,6 +3528,34 @@ onMounted(async () => {
                             → <span class="mono">{{ key.referencedColumns.join(', ') }}</span>
                             <span v-if="key.inferred" class="badge">inferred</span>
                         </div>
+                    </div>
+                </div>
+            </div>
+            <div v-if="structure.table.type === 'table' && engine !== 'sqlite'" class="card">
+                <div class="card-head">
+                    <h3>Checks</h3><span class="badge">{{ structure.checks.length }}</span>
+                    <span class="spacer" />
+                    <button v-if="canAlter" class="btn" @click="openStructure('addCheck', null)">
+                        <Plus class="icon-sm" />Add check
+                    </button>
+                </div>
+                <div class="card-body relations">
+                    <p v-if="structure.checks.length === 0" class="muted small">
+                        No CHECK constraints. Add one to make the database refuse rows that break a rule.
+                    </p>
+                    <div v-for="check in structure.checks" :key="check.name" class="relation check">
+                        <ShieldCheck class="icon-sm muted" />
+                        <span class="mono check-name">{{ check.name }}</span>
+                        <code class="mono check-expression">{{ check.expression }}</code>
+                        <span class="spacer" />
+                        <button
+                            v-if="canAlter"
+                            class="btn ghost icon-only danger"
+                            title="Drop check"
+                            @click="simpleChange({ operation: 'dropCheck', name: check.name })"
+                        >
+                            <Trash2 class="icon-sm" />
+                        </button>
                     </div>
                 </div>
             </div>
@@ -4355,6 +4426,26 @@ dd {
     gap: 6px;
 }
 
+.check {
+    flex-wrap: nowrap;
+    gap: 10px;
+}
+
+.check-name {
+    flex-shrink: 0;
+    font-weight: 600;
+}
+
+.check-expression {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    color: var(--text-2);
+}
+
+.generated-as {
+    color: var(--accent-text);
+}
+
 @media (max-width: 1200px) {
     .pager .edit-hint {
         display: none;
@@ -4462,6 +4553,7 @@ tr.drop-below td {
 
 .rename {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 6px;
 }

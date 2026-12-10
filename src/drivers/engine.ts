@@ -2,6 +2,7 @@ import type { Readable } from 'node:stream'
 import type { AdvisorReport } from '../advisor/types.js'
 import type { AnonymizeReport, AnonymizeResult, ColumnSamples, RuleResolver, SourcedRule } from './anonymize.js'
 import type { ConnectionConfig, EngineKind } from '../config.js'
+import type { ReplacePlan, ReplaceRequest } from './replace.js'
 import type {
     AlterPlan,
     AlterRequest,
@@ -18,6 +19,7 @@ import type {
     Column,
     Compression,
     DatabaseSummary,
+    DumpOptions,
     Filter,
     ValueCounts,
     ValueRange,
@@ -39,6 +41,7 @@ import type {
     SchemaDiff,
     SearchHit,
     ServerOverview,
+    ServerProcess,
     ServerStatus,
     ServerVariable,
     TableAction,
@@ -59,6 +62,7 @@ export type EngineFeatures = {
     anonymize: boolean
     ignoreForeignKeys: boolean
     slowQueries: boolean
+    processes: boolean
 }
 
 export type StateTable = {
@@ -210,6 +214,8 @@ export type Engine = {
     dropDatabase: (database: string) => Promise<string>
     searchDatabase: (database: string, term: string, exact: boolean, timeoutSeconds: number)
     => Promise<SearchHit[]>
+    previewReplace: (database: string, request: ReplaceRequest, timeoutSeconds: number) => Promise<ReplacePlan>
+    runReplace: (database: string, request: ReplaceRequest, timeoutSeconds: number) => Promise<ReplacePlan>
     runBatch: (request: RunRequest, timeoutSeconds: number, rowLimit: number) => Promise<QueryResult[]>
     insertStatement: (table: string, columns: string[], values: unknown[]) => string
     exportRows: (database: string, structure: TableStructure, filters: Filter[], format: RowFormat) => Readable
@@ -217,7 +223,7 @@ export type Engine = {
     => Promise<number>
     importSql: (database: string, input: Readable, onProgress: (progress: ImportProgress) => void)
     => Promise<ImportResult>
-    dumpDatabase: (database: string, compression: Compression) => Readable
+    dumpDatabase: (database: string, compression: Compression, options?: DumpOptions) => Readable
     anonymize: (database: string, rules: AnonymizeColumnRule[]) => Promise<AnonymizeResult>
     sampleColumns: (database: string, tables: Map<string, string[]>) => Promise<ColumnSamples>
     importAnonymized?: (
@@ -233,6 +239,8 @@ export type Engine = {
     serverOverview: () => Promise<ServerOverview>
     serverVariables: () => Promise<ServerVariable[]>
     serverStatus: () => Promise<ServerStatus>
+    processes: () => Promise<ServerProcess[]>
+    killProcess: (id: number, connection: boolean) => Promise<void>
     states: StateDriver
     live: LiveWatcher
     slowLog: SlowLogWatcher

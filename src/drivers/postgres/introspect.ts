@@ -2,6 +2,7 @@ import { isSnapshotDatabase, isSystemDatabase, writeBlockReason } from '../../ac
 import { NotFoundError } from '../errors.js'
 import { eachDatabase, inferForeignKeys } from '../mariadb/introspect.js'
 import type {
+    CheckConstraint,
     CatalogEntry,
     Column,
     DatabaseSummary,
@@ -233,18 +234,26 @@ const columnQuery = `
     WHERE a.attnum > 0 AND NOT a.attisdropped AND c.relkind IN (${relationKinds}) AND ${userSchemas('n.nspname')}
 `
 
+const generatedKinds: Record<string, string> = {
+    s: 'STORED GENERATED',
+    v: 'VIRTUAL GENERATED',
+}
+
 const mapColumn = (row: ColumnRow, keys: Map<string, string>): Column => ({
     name: row.name,
     position: row.position,
     dataType: mapDataType(row.type_name, row.type_type),
     columnType: row.column_type,
     nullable: row.nullable,
-    defaultValue: row.identity === '' ? row.default_value : null,
+    defaultValue: row.identity === '' && row.generated === '' ? row.default_value : null,
     key: keys.get(row.name) ?? '',
     extra: row.identity === 'a'
         ? 'identity always'
-        : row.identity === 'd' ? 'identity' : row.generated === 's' ? 'STORED GENERATED' : '',
-    generated: row.generated === 's' || row.identity === 'a',
+        : row.identity === 'd' ? 'identity' : generatedKinds[row.generated] ?? '',
+    generated: row.generated !== '' || row.identity === 'a',
+    ...row.generated !== '' && row.default_value !== null ? {
+        expression: row.default_value,
+    } : {},
     collation: row.collation,
     octetLength: octetLength(row),
     comment: row.comment ?? '',
@@ -499,6 +508,17 @@ const showCreate = async (client: PgClient, database: string, name: TableName, k
     ].join('\n')
 }
 
+const listChecks = async (client: PgClient, database: string, name: TableName): Promise<CheckConstraint[]> =>
+    (await select<CheckConstraint>(client.pool(database), `
+        SELECT c.conname AS name, pg_get_constraintdef(c.oid, true) AS expression
+        FROM pg_constraint c
+        WHERE c.contype = 'c' AND c.conrelid = (quote_ident($1) || '.' || quote_ident($2))::regclass
+        ORDER BY c.conname
+    `, [name.schema, name.table])).map((row) => ({
+        name: row.name,
+        expression: row.expression.replace(/^CHECK \((.*)\)( NO INHERIT)?( NOT VALID)?$/s, '$1'),
+    }))
+
 export const describeTable = async (client: PgClient, database: string, name: string): Promise<TableStructure> => {
     const resolved = await resolveTable(client, database, name)
     const [row] = await select<TableRow>(client.pool(database), `${tableQuery} AND n.nspname = $1 AND c.relname = $2`,
@@ -515,6 +535,7 @@ export const describeTable = async (client: PgClient, database: string, name: st
         primaryKey: all.primaryKeys.get(table.name) ?? [],
         foreignKeys: everything.filter((key) => key.table === table.name),
         referencedBy: everything.filter((key) => key.referencedTable === table.name),
+        checks: await listChecks(client, database, resolved),
         createSql: await showCreate(client, database, resolved, row.kind, columns),
     }
 }

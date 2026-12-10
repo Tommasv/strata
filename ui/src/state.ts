@@ -123,6 +123,7 @@ const mariadbFeatures: EngineFeatures = {
     anonymize: true,
     ignoreForeignKeys: true,
     slowQueries: true,
+    processes: true,
 }
 
 export const featuresOf = (connection: string): EngineFeatures =>

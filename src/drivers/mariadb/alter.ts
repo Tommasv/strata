@@ -2,6 +2,7 @@ import { escape } from 'mysql2'
 import { qualified, quoteIdentifier } from '../../sql.js'
 import { copiedColumns, copyTarget } from '../copyTable.js'
 import { checkCreateTable } from '../createTable.js'
+import { checkedExpression } from '../expression.js'
 import type { AlterPlan, AlterRequest, ColumnSpec, CreateTableRequest, TableStructure } from '../types.js'
 import { InvalidRequestError } from './browse.js'
 
@@ -28,6 +29,26 @@ const identifier = (name: string, what: string): string => {
     return quoteIdentifier(name)
 }
 
+const columnTail = (column: ColumnSpec, existing: string[]): string[] => {
+    const parts: string[] = []
+
+    if (column.comment !== '') {
+        parts.push(`COMMENT ${escape(column.comment)}`)
+    }
+
+    if (column.after === '') {
+        parts.push('FIRST')
+    } else if (column.after !== null) {
+        if (! existing.includes(column.after)) {
+            throw new InvalidRequestError(`Unknown column ${column.after}`)
+        }
+
+        parts.push(`AFTER ${quoteIdentifier(column.after)}`)
+    }
+
+    return parts
+}
+
 export const columnSql = (column: ColumnSpec, existing: string[]): string => {
     const type = column.type.trim().replace(/\s+/g, ' ')
 
@@ -35,7 +56,16 @@ export const columnSql = (column: ColumnSpec, existing: string[]): string => {
         throw new InvalidRequestError(`Unsupported column type ${type}`)
     }
 
-    const parts = [identifier(column.name, 'column'), type, column.nullable ? 'NULL' : 'NOT NULL']
+    const parts = [identifier(column.name, 'column'), type]
+
+    if (column.generated) {
+        const expression = checkedExpression(column.generated.expression, 'generation expression')
+        const kind = column.generated.stored ? 'STORED' : 'VIRTUAL'
+
+        return [...parts, `GENERATED ALWAYS AS (${expression}) ${kind}`, ...columnTail(column, existing)].join(' ')
+    }
+
+    parts.push(column.nullable ? 'NULL' : 'NOT NULL')
 
     if (column.defaultKind === 'null') {
         parts.push('DEFAULT NULL')
@@ -53,21 +83,17 @@ export const columnSql = (column: ColumnSpec, existing: string[]): string => {
         parts.push('AUTO_INCREMENT')
     }
 
-    if (column.comment !== '') {
-        parts.push(`COMMENT ${escape(column.comment)}`)
-    }
-
-    if (column.after === '') {
-        parts.push('FIRST')
-    } else if (column.after !== null) {
-        if (! existing.includes(column.after)) {
-            throw new InvalidRequestError(`Unknown column ${column.after}`)
-        }
-
-        parts.push(`AFTER ${quoteIdentifier(column.after)}`)
-    }
+    parts.push(...columnTail(column, existing))
 
     return parts.join(' ')
+}
+
+const storageOf = (extra: string): 'plain' | 'stored' | 'virtual' => {
+    if (/virtual generated/i.test(extra)) {
+        return 'virtual'
+    }
+
+    return /stored generated|persistent/i.test(extra) ? 'stored' : 'plain'
 }
 
 const knownColumns = (table: TableStructure, columns: string[]): string => {
@@ -99,12 +125,24 @@ export const buildAlter = (database: string, table: TableStructure, request: Alt
     switch (request.operation) {
         case 'addColumn':
             return alter(`ADD COLUMN ${columnSql(request.column, existing)}`)
-        case 'modifyColumn':
-            if (! table.columns.some((item) => item.name === request.original)) {
+        case 'modifyColumn': {
+            const current = table.columns.find((item) => item.name === request.original)
+
+            if (current === undefined) {
                 throw new InvalidRequestError(`Unknown column ${request.original}`)
             }
 
+            const before = storageOf(current.extra)
+            const next = request.column.generated ? request.column.generated.stored ? 'stored' : 'virtual' : 'plain'
+
+            if (before !== next && (before === 'virtual' || next === 'virtual')) {
+                throw new InvalidRequestError('MariaDB cannot turn a virtual column into a stored or plain one, or '
+                    + 'the other way round; add a new column instead')
+            }
+
             return alter(`CHANGE COLUMN ${quoteIdentifier(request.original)} ${columnSql(request.column, existing)}`)
+        }
+
         case 'dropColumn':
             return alter(`DROP COLUMN ${knownColumns(table, [request.column])}`, true)
         case 'addIndex': {
@@ -152,6 +190,15 @@ export const buildAlter = (database: string, table: TableStructure, request: Alt
             }
 
             return alter(`DROP FOREIGN KEY ${quoteIdentifier(request.name)}`)
+        case 'addCheck':
+            return alter(`ADD CONSTRAINT ${identifier(request.name.trim(), 'constraint')} `
+                + `CHECK (${checkedExpression(request.expression, 'check condition')})`)
+        case 'dropCheck':
+            if (! table.checks.some((check) => check.name === request.name)) {
+                throw new InvalidRequestError(`Unknown check ${request.name}`)
+            }
+
+            return alter(`DROP CONSTRAINT ${quoteIdentifier(request.name)}`)
         case 'renameTable':
             identifier(request.name.trim(), 'table')
 
@@ -179,11 +226,12 @@ export const buildAlter = (database: string, table: TableStructure, request: Alt
 
             return alter(`AUTO_INCREMENT = ${request.value}`)
         case 'copyTable': {
-            const name = copyTarget(table, request.name)
+            const into = request.database ?? database
+            const name = copyTarget(table, request.name, into !== database)
 
             identifier(name, 'table')
 
-            const copy = qualified(database, name)
+            const copy = qualified(into, name)
             const statements = [`CREATE TABLE ${copy} LIKE ${target}`]
 
             if (request.withData) {

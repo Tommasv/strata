@@ -32,6 +32,7 @@ export type Column = {
     key: string
     extra: string
     generated: boolean
+    expression?: string
     collation: string | null
     octetLength: number | null
     comment: string
@@ -67,7 +68,13 @@ export type TableStructure = {
     primaryKey: string[]
     foreignKeys: ForeignKey[]
     referencedBy: ForeignKey[]
+    checks: CheckConstraint[]
     createSql: string
+}
+
+export type CheckConstraint = {
+    name: string
+    expression: string
 }
 
 export type FilterOperator =
@@ -141,6 +148,10 @@ export type QueryResult = {
     insertId: number | null
     durationMs: number
     error: string | null
+    editable?: {
+        table: string
+        primaryKey: string[]
+    }
 }
 
 export type Relations = {
@@ -207,6 +218,16 @@ export type RowFormat = 'csv' | 'json' | 'sql'
 
 export type Compression = 'gzip' | 'zstd' | 'none'
 
+export type DumpOptions = {
+    content: 'all' | 'structure' | 'data'
+    tables: TableSummary[] | null
+}
+
+export const wholeDump: DumpOptions = {
+    content: 'all',
+    tables: null,
+}
+
 export type ImportResult = {
     bytes: number
     tables: number
@@ -218,6 +239,7 @@ export type ImportProgress = {
     table: string | null
     tables: number
     anonymizing?: boolean
+    step?: 'saving' | 'replacing'
 }
 
 export type CatalogEntry = {
@@ -289,6 +311,10 @@ export type ColumnSpec = {
     autoIncrement: boolean
     comment: string
     after: string | null
+    generated?: {
+        expression: string
+        stored: boolean
+    } | null
 }
 
 export type MaintenanceAction = 'check' | 'analyze' | 'optimize' | 'repair' | 'vacuum' | 'reindex'
@@ -390,6 +416,15 @@ export type AlterRequest =
         name: string
     }
     | {
+        operation: 'addCheck'
+        name: string
+        expression: string
+    }
+    | {
+        operation: 'dropCheck'
+        name: string
+    }
+    | {
         operation: 'renameTable'
         name: string
     }
@@ -413,6 +448,7 @@ export type AlterRequest =
         operation: 'copyTable'
         name: string
         withData: boolean
+        database?: string
     }
     | {
         operation: 'truncateTable'
@@ -555,4 +591,20 @@ export type SlowLogWatcher = {
     start: (minutes: number, thresholdMs: number) => Promise<void>
     stop: () => Promise<void>
     status: () => Promise<SlowLogStatus>
+}
+
+export type ServerProcess = {
+    id: number
+    user: string
+    host: string
+    database: string | null
+    command: string
+    state: string | null
+    seconds: number
+    query: string | null
+    transactionSeconds: number | null
+    waiting: string | null
+    blockedBy: number[]
+    blockersGuessed: boolean
+    own: boolean
 }

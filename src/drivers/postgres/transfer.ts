@@ -6,7 +6,16 @@ import { createGunzip, createGzip, createZstdCompress, createZstdDecompress } fr
 import type pg from 'pg'
 import { InvalidRequestError } from '../errors.js'
 import { parseCsv, peekCompression } from '../mariadb/transfer.js'
-import type { Compression, Filter, ImportProgress, ImportResult, RowFormat, TableStructure } from '../types.js'
+import {
+    wholeDump,
+    type Compression,
+    type DumpOptions,
+    type Filter,
+    type ImportProgress,
+    type ImportResult,
+    type RowFormat,
+    type TableStructure,
+} from '../types.js'
 import { buildWhere, tableNameOf } from './browse.js'
 import { inTransaction, serverVersion, withConnection, type PgClient } from './client.js'
 import { ScriptGuard, statementTable } from './script.js'
@@ -162,8 +171,29 @@ export const clientEnvironment = (client: PgClient): NodeJS.ProcessEnv => ({
     PGAPPNAME: 'strata',
 })
 
-export const dumpDatabase = (client: PgClient, database: string, compression: Compression): Readable => {
-    const dump = spawn('pg_dump', ['--no-password', '--format=plain', '--no-owner', '--dbname', database], {
+const pattern = (name: string): string => `"${name.replaceAll('"', '""')}"`
+
+export const dumpArguments = (database: string, options: DumpOptions): string[] => [
+    '--no-password',
+    '--format=plain',
+    '--no-owner',
+    ...options.content === 'structure' ? ['--schema-only'] : options.content === 'data' ? ['--data-only'] : [],
+    ...(options.tables ?? []).map((table) => {
+        const name = tableNameOf(table)
+
+        return `--table=${pattern(name.schema)}.${pattern(name.table)}`
+    }),
+    '--dbname',
+    database,
+]
+
+export const dumpDatabase = (
+    client: PgClient,
+    database: string,
+    compression: Compression,
+    options: DumpOptions = wholeDump,
+): Readable => {
+    const dump = spawn('pg_dump', dumpArguments(database, options), {
         env: clientEnvironment(client),
         stdio: ['ignore', 'pipe', 'pipe'],
     })

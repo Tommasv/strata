@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { ChevronDown, CircleCheck, CircleAlert, FileDown, FileUp, Lock, Sheet } from 'lucide-vue-next'
-import { computed, onMounted, ref } from 'vue'
+import { ChevronDown, CircleCheck, CircleAlert, FileDown, FileUp, Lock, ServerCog, Sheet } from 'lucide-vue-next'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import {
     base,
     get,
     post,
+    pullDatabase,
     uploadFile,
     uploadSql,
     type ImportProgress,
@@ -15,7 +16,7 @@ import {
 import AnonymizeReport from '../components/AnonymizeReport.vue'
 import { askConfirmation } from '../confirm'
 import { bytes } from '../format'
-import { featuresOf } from '../state'
+import { engineOf, featuresOf, loadDatabases, state } from '../state'
 
 const props = defineProps<{
     writable: boolean
@@ -29,7 +30,62 @@ const compression = ref('gzip')
 const sqlFile = ref<File | null>(null)
 const csvFile = ref<File | null>(null)
 const csvTable = ref('')
-const tables = ref<TableSummary[]>([])
+const everything = ref<TableSummary[]>([])
+const tables = computed(() => everything.value.filter((table) => table.type === 'table'))
+const content = ref<'all' | 'structure' | 'data'>('all')
+const someTables = ref(false)
+const picked = ref<Set<string>>(new Set())
+const tableFilter = ref('')
+const listedTables = computed(() => everything.value.filter((table) => table.type !== 'sequence'
+    && table.name.toLowerCase().includes(tableFilter.value.trim().toLowerCase())))
+const exportHref = computed(() => {
+    const query = new URLSearchParams({
+        compression: compression.value,
+        content: content.value,
+    })
+
+    if (someTables.value) {
+        for (const name of picked.value) {
+            query.append('table', name)
+        }
+    }
+
+    return `${root}/export?${query.toString()}`
+})
+const exportDescription = computed(() => {
+    const scope = content.value === 'structure'
+        ? 'CREATE statements without rows'
+        : content.value === 'data' ? 'INSERT statements only, for tables that already exist' : 'Structure and rows'
+
+    return someTables.value
+        ? `${scope} of ${picked.value.size} ${picked.value.size === 1 ? 'table' : 'tables'}.`
+        : `${scope} of the whole database${content.value === 'data' ? '' : ', with routines, triggers and events'}.`
+})
+
+const pickTable = (name: string) => {
+    const next = new Set(picked.value)
+
+    if (! next.delete(name)) {
+        next.add(name)
+    }
+
+    picked.value = next
+}
+
+const pickShown = (wanted: boolean) => {
+    const next = new Set(picked.value)
+
+    for (const table of listedTables.value) {
+        if (wanted) {
+            next.add(table.name)
+        } else {
+            next.delete(table.name)
+        }
+    }
+
+    picked.value = next
+}
+
 const message = ref<string | null>(null)
 const error = ref<string | null>(null)
 const busy = ref(false)
@@ -42,6 +98,79 @@ const canAnonymize = computed(() => featuresOf(connection).anonymize)
 const uploaded = ref(0)
 const progress = ref<ImportProgress | null>(null)
 const done = computed(() => progress.value?.bytes ?? uploaded.value)
+
+const pullSources = computed(() => state.connections.filter((item) => item.engine === engineOf(connection)))
+const pullSource = ref('')
+const pullFrom = ref('')
+const pullSaveState = ref(true)
+const pullAnonymize = ref(false)
+const pullAnonymizedState = ref(true)
+const pulling = ref(false)
+const pullProgress = ref<ImportProgress | null>(null)
+const pullDatabases = computed(() => (state.databases[pullSource.value] ?? [])
+    .filter((item) => ! item.system && ! (pullSource.value === connection && item.name === database)))
+const pullSummary = computed(() => pullDatabases.value.find((item) => item.name === pullFrom.value) ?? null)
+const pullLabel = computed(() => state.connections.find((item) => item.id === pullSource.value)?.label ?? '')
+
+watch(pullSource, async (source) => {
+    pullFrom.value = ''
+
+    if (source !== '') {
+        await loadDatabases(source)
+    }
+})
+
+const pull = async () => {
+    if (pullSummary.value === null) {
+        return
+    }
+
+    const from = pullSummary.value
+    const answer = await askConfirmation({
+        title: `Replace ${database} with ${from.name}?`,
+        message: `Everything in ${database} is deleted and replaced by a copy of ${from.name} from `
+            + `${pullLabel.value} (${from.tables} tables, ${bytes(from.sizeBytes)}).`
+            + (pullSaveState.value ? ' The current state is saved first, so you can restore it.' : '')
+            + (canAnonymize.value && pullAnonymize.value
+                ? ' Personal data is replaced in a hidden working database before the tables move here.'
+                : ''),
+        action: 'Replace',
+        expected: database,
+    })
+
+    if (answer === null) {
+        return
+    }
+
+    pulling.value = true
+    busy.value = true
+    error.value = null
+    message.value = null
+    pullProgress.value = null
+    anonymized.value = null
+
+    try {
+        const result = await pullDatabase(connection, database, {
+            source: pullSource.value,
+            sourceDatabase: from.name,
+            saveState: pullSaveState.value,
+            anonymize: canAnonymize.value && pullAnonymize.value,
+            anonymizedState: pullAnonymizedState.value,
+            onProgress: (value) => {
+                pullProgress.value = value
+            },
+        })
+        message.value = `Copied ${from.name} from ${pullLabel.value}: ${result.tables} tables, `
+            + `${bytes(result.bytes)} in ${(result.durationMs / 1000).toFixed(1)} s.`
+            + (pullSaveState.value ? ' The previous state is in States.' : '')
+        anonymized.value = result.anonymized === undefined ? null : result
+    } catch (failure) {
+        error.value = (failure as Error).message
+    } finally {
+        pulling.value = false
+        busy.value = false
+    }
+}
 
 const pick = (event: Event): File | null => (event.target as HTMLInputElement).files?.[0] ?? null
 
@@ -136,7 +265,7 @@ const importCsv = async () => {
 }
 
 onMounted(async () => {
-    tables.value = (await get<TableSummary[]>(`${root}/tables`)).filter((table) => table.type === 'table')
+    everything.value = await get<TableSummary[]>(`${root}/tables`)
 })
 </script>
 
@@ -161,9 +290,47 @@ onMounted(async () => {
             <section class="card panel">
                 <span class="panel-icon"><FileDown class="icon" /></span>
                 <h3>Export the database</h3>
-                <p class="muted">
-                    A full dump with routines, triggers and events, made with mariadb-dump in one transaction.
-                </p>
+                <p class="muted">{{ exportDescription }} Made in one transaction.</p>
+                <div class="segmented content" role="group" aria-label="What to export">
+                    <button :class="{ active: content === 'all' }" @click="content = 'all'">Everything</button>
+                    <button :class="{ active: content === 'structure' }" @click="content = 'structure'">
+                        Structure
+                    </button>
+                    <button :class="{ active: content === 'data' }" @click="content = 'data'">Data</button>
+                </div>
+                <label class="switch">
+                    <input v-model="someTables" type="checkbox">
+                    <span class="track" />
+                    Only some tables
+                </label>
+                <div v-if="someTables" class="picker">
+                    <div class="picker-head">
+                        <input
+                            v-model="tableFilter"
+                            class="input"
+                            placeholder="Filter tables"
+                            aria-label="Filter tables"
+                        >
+                        <button class="btn ghost" @click="pickShown(true)">All</button>
+                        <button class="btn ghost" @click="pickShown(false)">None</button>
+                    </div>
+                    <ul class="picker-list">
+                        <li v-for="table in listedTables" :key="table.name">
+                            <label class="check">
+                                <input
+                                    type="checkbox"
+                                    :checked="picked.has(table.name)"
+                                    @change="pickTable(table.name)"
+                                >
+                                <span class="mono">{{ table.name }}</span>
+                                <span v-if="table.type === 'view'" class="badge">view</span>
+                                <span class="spacer" />
+                                <span class="faint">{{ bytes(table.sizeBytes) }}</span>
+                            </label>
+                        </li>
+                        <li v-if="listedTables.length === 0" class="faint empty">No table matches.</li>
+                    </ul>
+                </div>
                 <div class="toolbar">
                     <span class="select">
                         <select v-model="compression">
@@ -173,7 +340,15 @@ onMounted(async () => {
                         </select>
                         <ChevronDown class="icon-sm chevron" />
                     </span>
-                    <a :href="`${root}/export?compression=${compression}`" class="btn primary">Download</a>
+                    <a
+                        :href="exportHref"
+                        class="btn primary"
+                        :class="{ disabled: someTables && picked.size === 0 }"
+                        :aria-disabled="someTables && picked.size === 0"
+                        @click="someTables && picked.size === 0 && $event.preventDefault()"
+                    >
+                        Download
+                    </a>
                 </div>
                 <p class="faint small">Tables and query results export as CSV, JSON or SQL from their own pages.</p>
             </section>
@@ -250,6 +425,90 @@ onMounted(async () => {
                             @click="importSql"
                         >
                             Import
+                        </button>
+                    </div>
+                </template>
+            </section>
+
+            <section class="card panel">
+                <span class="panel-icon"><ServerCog class="icon" /></span>
+                <h3>Copy from another server</h3>
+                <p class="muted">
+                    Replace {{ database }} with a database from another connection, for example staging, in one step.
+                    Nothing is stored in between.
+                </p>
+                <div
+                    v-if="! props.writable"
+                    class="callout"
+                >
+                    <Lock class="icon" />{{ database }} is read-only for Strata.
+                </div>
+                <template v-else>
+                    <span class="select">
+                        <select v-model="pullSource" aria-label="Connection to copy from">
+                            <option value="" disabled>Choose a connection</option>
+                            <option v-for="item in pullSources" :key="item.id" :value="item.id">
+                                {{ item.label }}{{ item.id === connection ? ' (this one)' : '' }}
+                            </option>
+                        </select>
+                        <ChevronDown class="icon-sm chevron" />
+                    </span>
+                    <span class="select">
+                        <select v-model="pullFrom" :disabled="pullSource === ''" aria-label="Database to copy">
+                            <option value="" disabled>Choose a database</option>
+                            <option v-for="item in pullDatabases" :key="item.name" :value="item.name">
+                                {{ item.name }} · {{ item.tables }} tables · {{ bytes(item.sizeBytes) }}
+                            </option>
+                        </select>
+                        <ChevronDown class="icon-sm chevron" />
+                    </span>
+                    <label class="switch">
+                        <input v-model="pullSaveState" type="checkbox">
+                        <span class="track" />
+                        Save the current state first
+                    </label>
+                    <label v-if="canAnonymize" class="switch">
+                        <input v-model="pullAnonymize" type="checkbox">
+                        <span class="track" />
+                        Replace personal data before it is stored
+                    </label>
+                    <label v-if="canAnonymize && pullAnonymize" class="switch">
+                        <input v-model="pullAnonymizedState" type="checkbox">
+                        <span class="track" />
+                        Save the result as a state
+                    </label>
+                    <div v-if="pulling" class="import-progress">
+                        <div class="progress">
+                            <span
+                                :style="{
+                                    width: `${Math.min(100, ((pullProgress?.tables ?? 0)
+                                        / Math.max(pullSummary?.tables ?? 1, 1)) * 100)}%`,
+                                }"
+                            />
+                        </div>
+                        <span class="muted small">
+                            <template v-if="pullProgress?.anonymizing">Anonymizing personal data…</template>
+                            <template v-else-if="pullProgress?.step === 'saving'">Saving the current state…</template>
+                            <template v-else-if="pullProgress?.step === 'replacing'">
+                                Emptying {{ database }}…
+                            </template>
+                            <template v-else-if="pullProgress === null">Starting…</template>
+                            <template v-else>
+                                Copied {{ bytes(pullProgress.bytes) }}
+                                <template v-if="pullProgress.table">
+                                    · table <code>{{ pullProgress.table }}</code>
+                                    ({{ pullProgress.tables }} of {{ pullSummary?.tables }})
+                                </template>
+                            </template>
+                        </span>
+                    </div>
+                    <div class="toolbar">
+                        <button
+                            class="btn primary"
+                            :disabled="busy || pullSummary === null"
+                            @click="pull"
+                        >
+                            Copy into {{ database }}
                         </button>
                     </div>
                 </template>
@@ -374,6 +633,74 @@ onMounted(async () => {
     display: flex;
     flex-direction: column;
     gap: 6px;
+}
+
+.content {
+    align-self: stretch;
+}
+
+.content button {
+    flex: 1;
+    justify-content: center;
+}
+
+.picker {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    overflow: hidden;
+}
+
+.picker-head {
+    display: flex;
+    gap: 4px;
+    padding: 6px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface-2);
+}
+
+.picker-head .input {
+    flex: 1;
+    min-width: 0;
+}
+
+.picker-list {
+    max-height: 220px;
+    margin: 0;
+    padding: 4px 0;
+    overflow: auto;
+    list-style: none;
+}
+
+.picker-list .check {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 10px;
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.picker-list .check:hover {
+    background: var(--hover);
+}
+
+.picker-list .mono {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.picker-list .empty {
+    padding: 8px 10px;
+    font-size: 13px;
+}
+
+.btn.disabled {
+    opacity: 0.5;
+    pointer-events: none;
 }
 
 .import-progress {

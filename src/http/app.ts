@@ -40,7 +40,15 @@ import {
     type SourcedRule,
 } from '../drivers/anonymize.js'
 import { importThenAnonymize } from '../drivers/anonymizedImport.js'
-import { createRulesFileStore, parseRulesFile, resolveRules, rulesFileName } from '../anonymizeRules.js'
+import { replaceRequest } from '../drivers/replace.js'
+import { singleTableSelect, type Dialect } from '../parse.js'
+import {
+    createRulesFileStore,
+    parseRulesFile,
+    resolveRules,
+    rulesFileName,
+    type RulesFile,
+} from '../anonymizeRules.js'
 import type { Client } from '../drivers/mariadb/client.js'
 import type { MariadbEngine } from '../drivers/mariadb/engine.js'
 import { errorMessage } from '../drivers/postgres/query.js'
@@ -873,6 +881,78 @@ export const createApp = (options: AppOptions): {
         },
     )
 
+    const parserDialects: Record<Engine['kind'], Dialect> = {
+        mariadb: 'mysql',
+        postgres: 'postgres',
+        sqlite: 'sqlite',
+    }
+
+    const editableSource = async (client: Engine, database: string, statement: string): Promise<{
+        table: string
+        primaryKey: string[]
+    } | null> => {
+        const source = singleTableSelect(statement, parserDialects[client.kind])
+
+        if (source === null) {
+            return null
+        }
+
+        const sameDatabase = client.kind === 'postgres' || source.schema === null || source.schema === database
+        const table = client.kind === 'postgres' && source.schema !== null && source.schema !== 'public'
+            ? `${source.schema}.${source.table}`
+            : source.table
+        const known = sameDatabase
+            ? (await client.listTables(database)).find((item) => item.name === table && item.type === 'table')
+            : undefined
+
+        if (known === undefined) {
+            return null
+        }
+
+        const structure = await client.describeTable(database, table)
+        const primaryKey = structure.primaryKey
+        const columns = source.columns ?? structure.columns.map((column) => column.name)
+        const names = new Set(structure.columns.map((column) => column.name))
+
+        return primaryKey.length > 0 && primaryKey.every((column) => columns.includes(column))
+            && columns.every((column) => names.has(column))
+            ? {
+                table,
+                primaryKey,
+            }
+            : null
+    }
+
+    app.post<{
+        Params: DatabaseParams
+        Body: {
+            term?: unknown
+            replacement?: unknown
+            tables?: unknown
+            preview?: boolean
+            saveState?: boolean
+            confirmText?: string
+        }
+    }>('/api/c/:connection/db/:database/replace', async (request) => {
+        const client = await databaseFor(request.params)
+        const database = request.params.database
+        const wanted = replaceRequest(request.body)
+
+        if (request.body.preview === true) {
+            return client.previewReplace(database, wanted, config.queryTimeoutSeconds)
+        }
+
+        assertWritable(client.config, database)
+        assertTypedConfirmation(database, request.body.confirmText,
+            `Every match of the text in ${database} is replaced`)
+
+        if (request.body.saveState === true) {
+            await snapshots.saveAndWait(client, database, 'Before find and replace')
+        }
+
+        return client.runReplace(database, wanted, config.queryTimeoutSeconds)
+    })
+
     app.post<{
         Params: DatabaseParams
         Body: {
@@ -894,6 +974,17 @@ export const createApp = (options: AppOptions): {
             }
             const results = await client.runBatch(runRequest, config.queryTimeoutSeconds, config.resultRowLimit)
             const failed = results.find((result) => result.error !== null)
+
+            for (const result of results) {
+                const editable = result.error === null && result.columns.length > 0
+                    ? await editableSource(client, request.params.database, result.statement)
+                    : null
+
+                if (editable !== null) {
+                    result.editable = editable
+                }
+            }
+
             store.addHistory({
                 connectionId: client.config.id,
                 database: request.params.database,
@@ -1435,6 +1526,8 @@ export const createApp = (options: AppOptions): {
         Params: DatabaseParams
         Querystring: {
             compression?: string
+            content?: string
+            table?: string | string[]
         }
     }>(
         '/api/c/:connection/db/:database/export',
@@ -1442,11 +1535,128 @@ export const createApp = (options: AppOptions): {
             const client = await databaseFor(request.params)
             const chosen = compression(request.query.compression)
             const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+            const content = request.query.content ?? 'all'
 
-            return attachment(reply, `${request.params.database}-${stamp}.sql${extension(chosen)}`,
-                'application/octet-stream').send(client.dumpDatabase(request.params.database, chosen))
+            if (content !== 'all' && content !== 'structure' && content !== 'data') {
+                throw new InvalidRequestError('content must be all, structure or data')
+            }
+
+            const wanted = request.query.table === undefined ? null : [request.query.table].flat()
+            const known = wanted === null ? [] : await client.listTables(request.params.database)
+            const tables = wanted === null ? null : [...new Set(wanted)].map((name) => {
+                const table = known.find((item) => item.name === name)
+
+                if (table === undefined || name.startsWith('-')) {
+                    throw new NotFoundError(`Table ${name} does not exist`)
+                }
+
+                return table
+            })
+            const single = tables?.length === 1 ? `-${tables[0].name}` : ''
+            const suffix = `${content === 'all' ? '' : `-${content}`}${single}`
+
+            return attachment(reply, `${request.params.database}${suffix}-${stamp}.sql${extension(chosen)}`,
+                'application/octet-stream').send(client.dumpDatabase(request.params.database, chosen, {
+                content,
+                tables,
+            }))
         },
     )
+
+    type ImportOptions = {
+        name: string
+        saveState: boolean
+        anonymize: boolean
+        rulesFile: RulesFile | null
+        anonymizedState: boolean
+    }
+
+    const importInto = async (
+        client: Engine,
+        database: string,
+        body: Readable,
+        onProgress: (progress: ImportProgress) => void,
+        options: ImportOptions,
+    ) => {
+        const named = options.name === '' ? '' : ` of ${options.name.slice(0, 80)}`
+
+        if (options.saveState) {
+            onProgress({
+                bytes: 0,
+                table: null,
+                tables: 0,
+                step: 'saving',
+            })
+            await snapshots.saveAndWait(client, database, `Before import${named}`)
+        }
+
+        if (! options.anonymize) {
+            return client.importSql(database, body, onProgress)
+        }
+
+        const resolve: RuleResolver = (columns, samples) => resolveRules(columns, samples, options.rulesFile)
+        const imported = client.importAnonymized === undefined
+            ? await importThenAnonymize(client, database, body, onProgress, resolve)
+            : await client.importAnonymized(database, body, onProgress, resolve)
+
+        if (! options.anonymizedState) {
+            return imported
+        }
+
+        const saved = await snapshots.wait(snapshots.save(client, database, `Anonymized import${named}`, ''))
+
+        return {
+            ...imported,
+            stateSaved: saved.state === 'done',
+            stateError: saved.error,
+        }
+    }
+
+    const emptyProgress: ImportProgress = {
+        bytes: 0,
+        table: null,
+        tables: 0,
+    }
+
+    const progressOf = (importId: string) => (progress: ImportProgress) => imports.set(importId, {
+        ...progress,
+        state: 'running',
+    })
+
+    const startImport = (importId: string, job: () => Promise<unknown>, onFailure: () => void) => {
+        imports.set(importId, {
+            ...emptyProgress,
+            state: 'running',
+        })
+        job().then((result) => {
+            imports.set(importId, {
+                ...imports.get(importId) ?? emptyProgress,
+                state: 'done',
+                result,
+            })
+        }, (failure: Error & {
+            sqlMessage?: string
+        }) => {
+            onFailure()
+            imports.set(importId, {
+                ...imports.get(importId) ?? emptyProgress,
+                state: 'failed',
+                error: failure.sqlMessage ?? errorMessage(failure),
+            })
+        }).finally(() => setTimeout(() => imports.delete(importId), 3600 * 1000))
+
+        return {
+            importId,
+        }
+    }
+
+    const anonymizeOption = (client: Engine, wanted: boolean): boolean => {
+        if (wanted && ! client.features.anonymize) {
+            throw new InvalidRequestError(`Anonymizing is not available for ${client.label}`)
+        }
+
+        return wanted
+    }
 
     app.post<{
         Params: DatabaseParams
@@ -1466,62 +1676,24 @@ export const createApp = (options: AppOptions): {
             const importId = request.headers['x-strata-import-id']
             const uploadId = request.headers['x-strata-upload']
             const file = request.headers['x-strata-file-name']
-            const anonymize = request.headers['x-strata-anonymize'] === '1'
-
-            if (anonymize && ! client.features.anonymize) {
-                throw new InvalidRequestError(`Anonymizing is not available for ${client.label}`)
-            }
-
+            const anonymize = anonymizeOption(client, request.headers['x-strata-anonymize'] === '1')
             const rulesId = request.headers['x-strata-anonymize-rules']
-            const rulesFile = anonymize && typeof rulesId === 'string' && rulesId !== ''
-                ? rulesFiles.get(rulesId)
-                : null
-
             const name = typeof uploadId === 'string'
                 ? uploads.nameOf(uploadId, uploader())
                 : typeof file === 'string' ? decodeHeader(file) : ''
             const body = uploadedBody(request)
-            const job = async () => {
-                if (request.headers['x-strata-save-state'] === '1') {
-                    await snapshots.saveAndWait(client, request.params.database,
-                        `Before import${name === '' ? '' : ` of ${name.slice(0, 80)}`}`)
-                }
-
-                const onProgress = (progress: ImportProgress) => {
-                    if (typeof importId === 'string') {
-                        imports.set(importId, {
-                            ...progress,
-                            state: 'running',
-                        })
-                    }
-                }
-
-                if (! anonymize) {
-                    return client.importSql(request.params.database, body, onProgress)
-                }
-
-                const resolve: RuleResolver = (columns, samples) => resolveRules(columns, samples, rulesFile)
-                const imported = client.importAnonymized === undefined
-                    ? await importThenAnonymize(client, request.params.database, body, onProgress, resolve)
-                    : await client.importAnonymized(request.params.database, body, onProgress, resolve)
-
-                if (request.headers['x-strata-anonymized-state'] !== '1') {
-                    return imported
-                }
-
-                const saved = await snapshots.wait(snapshots.save(client, request.params.database,
-                    `Anonymized import${name === '' ? '' : ` of ${name.slice(0, 80)}`}`, ''))
-
-                return {
-                    ...imported,
-                    stateSaved: saved.state === 'done',
-                    stateError: saved.error,
-                }
+            const options: ImportOptions = {
+                name,
+                saveState: request.headers['x-strata-save-state'] === '1',
+                anonymize,
+                rulesFile: anonymize && typeof rulesId === 'string' && rulesId !== '' ? rulesFiles.get(rulesId) : null,
+                anonymizedState: request.headers['x-strata-anonymized-state'] === '1',
             }
 
             if (typeof uploadId !== 'string' || typeof importId !== 'string') {
                 try {
-                    return await job()
+                    return await importInto(client, request.params.database, body,
+                        typeof importId === 'string' ? progressOf(importId) : () => undefined, options)
                 } finally {
                     if (typeof importId === 'string') {
                         setTimeout(() => imports.delete(importId), 60000)
@@ -1529,42 +1701,89 @@ export const createApp = (options: AppOptions): {
                 }
             }
 
-            imports.set(importId, {
-                bytes: 0,
-                table: null,
-                tables: 0,
-                state: 'running',
-            })
-            job().then((result) => {
-                imports.set(importId, {
-                    ...imports.get(importId) ?? {
-                        bytes: 0,
-                        table: null,
-                        tables: 0,
-                    },
-                    state: 'done',
-                    result,
-                })
-            }, (failure: Error & {
-                sqlMessage?: string
-            }) => {
-                body.destroy()
-                imports.set(importId, {
-                    ...imports.get(importId) ?? {
-                        bytes: 0,
-                        table: null,
-                        tables: 0,
-                    },
-                    state: 'failed',
-                    error: failure.sqlMessage ?? errorMessage(failure),
-                })
-            }).finally(() => setTimeout(() => imports.delete(importId), 3600 * 1000))
-
-            return {
-                importId,
-            }
+            return startImport(importId, () => importInto(client, request.params.database, body,
+                progressOf(importId), options), () => body.destroy())
         },
     )
+
+    app.post<{
+        Params: DatabaseParams
+        Body: {
+            source?: unknown
+            sourceDatabase?: unknown
+            confirmText?: string
+            saveState?: boolean
+            anonymize?: boolean
+            anonymizedState?: boolean
+            importId?: unknown
+        }
+    }>('/api/c/:connection/db/:database/pull', async (request) => {
+        const client = await databaseFor(request.params)
+        const database = request.params.database
+        assertWritable(client.config, database)
+        const sourceId = String(request.body.source ?? '')
+        const sourceDatabase = String(request.body.sourceDatabase ?? '')
+        const importId = String(request.body.importId ?? '')
+
+        if (roleOf(currentViewer(), sourceId) === null) {
+            throw new NotFound(`Connection ${sourceId} is not configured`)
+        }
+
+        const source = await databaseFor({
+            connection: sourceId,
+            database: sourceDatabase,
+        })
+
+        if (source.kind !== client.kind) {
+            throw new InvalidRequestError(`${source.label} is ${source.kind} and ${client.label} is ${client.kind}; `
+                + 'a database can only be copied between servers of the same kind')
+        }
+
+        if (sourceId === request.params.connection && sourceDatabase === database) {
+            throw new InvalidRequestError('Choose a database other than the one you copy into')
+        }
+
+        if (! /^[\w-]{8,64}$/.test(importId)) {
+            throw new InvalidRequestError('importId is missing')
+        }
+
+        assertTypedConfirmation(database, request.body.confirmText,
+            `Everything in ${database} is replaced by ${sourceDatabase} from ${source.config.label}`)
+
+        const anonymize = anonymizeOption(client, request.body.anonymize === true)
+        const current = (await client.listDatabases()).find((item) => item.name === database)?.collation ?? null
+        const collation = (await client.listCollations()).some((item) => item.name === current) ? current : null
+        const onProgress = progressOf(importId)
+        let dump: Readable | null = null
+        const name = `${sourceDatabase} from ${source.config.label}`
+        const copy = async () => {
+            if (request.body.saveState === true) {
+                onProgress({
+                    ...emptyProgress,
+                    step: 'saving',
+                })
+                await snapshots.saveAndWait(client, database, `Before copying ${name}`)
+            }
+
+            onProgress({
+                ...emptyProgress,
+                step: 'replacing',
+            })
+            await client.dropDatabase(database)
+            await client.createDatabase(database, collation)
+            dump = source.dumpDatabase(sourceDatabase, 'none')
+
+            return importInto(client, database, dump, onProgress, {
+                name,
+                saveState: false,
+                anonymize,
+                rulesFile: null,
+                anonymizedState: request.body.anonymizedState === true,
+            })
+        }
+
+        return startImport(importId, copy, () => dump?.destroy())
+    })
 
     app.post<{
         Body: {
@@ -2228,7 +2447,21 @@ export const createApp = (options: AppOptions): {
     }>('/api/c/:connection/db/:database/tables/:table/alter', async (request) => {
         const { client: engine, structure } = await tableFor(request.params)
         assertWritable(engine.config, request.params.database)
-        const plan = await engine.planAlter(request.params.database, structure, request.body.change)
+        const change = request.body.change
+
+        if (change.operation === 'copyTable' && change.database !== undefined) {
+            if (typeof change.database !== 'string') {
+                throw new InvalidRequestError('database must be a name')
+            }
+
+            await databaseFor({
+                connection: request.params.connection,
+                database: change.database,
+            })
+            assertWritable(engine.config, change.database)
+        }
+
+        const plan = await engine.planAlter(request.params.database, structure, change)
 
         if (request.body.preview === true) {
             return plan
@@ -2270,6 +2503,49 @@ export const createApp = (options: AppOptions): {
             connection: string
         }
     }>('/api/c/:connection/server/status', async (request) => clientFor(request.params.connection).serverStatus())
+
+    app.get<{
+        Params: {
+            connection: string
+        }
+    }>('/api/c/:connection/server/processes', async (request) => clientFor(request.params.connection).processes())
+
+    app.post<{
+        Params: {
+            connection: string
+            id: string
+        }
+        Body: {
+            connection?: boolean
+            confirmed?: boolean
+        } | undefined
+    }>('/api/c/:connection/server/processes/:id/kill', async (request) => {
+        const engine = clientFor(request.params.connection)
+        assertConnectionWritable(engine)
+        const id = Number(request.params.id)
+        const whole = request.body?.connection === true
+        const target = (await engine.processes()).find((item) => item.id === id)
+
+        if (target === undefined) {
+            throw new NotFoundError(`Process ${request.params.id} has already ended`)
+        }
+
+        if (target.own) {
+            throw new InvalidRequestError('This is a connection of Strata itself')
+        }
+
+        if (request.body?.confirmed !== true) {
+            throw new ConfirmationRequired(whole
+                ? `Close the connection ${id} of ${target.user}? Its open transaction is rolled back.`
+                : `Stop the query of ${id}? The connection stays open.`, 'click', null)
+        }
+
+        await engine.killProcess(id, whole)
+
+        return {
+            ok: true,
+        }
+    })
 
     app.post<{
         Params: {

@@ -625,6 +625,67 @@ describe('SQLite structure', () => {
         })).statusCode).toBe(200)
     })
 
+    it('adds a virtual generated column at the end and reads generation expressions', async () => {
+        const column = (stored: boolean) => ({
+            name: 'email_domain',
+            type: 'TEXT',
+            nullable: true,
+            defaultKind: 'none',
+            defaultValue: '',
+            autoIncrement: false,
+            comment: '',
+            after: null,
+            generated: {
+                expression: 'substr(email, instr(email, \'@\') + 1)',
+                stored,
+            },
+        })
+        const stored = await alter('customers', {
+            operation: 'addColumn',
+            column: column(true),
+        })
+        const added = await alter('customers', {
+            operation: 'addColumn',
+            column: column(false),
+        })
+        const check = await alter('customers', {
+            operation: 'addCheck',
+            name: 'customers_email',
+            expression: 'email LIKE \'%@%\'',
+        })
+        const structure = (await get(`${base}/tables/customers`)).json() as {
+            columns: Array<{
+                name: string
+                expression?: string
+            }>
+            checks: unknown[]
+        }
+        const products = (await get(`${base}/tables/products`)).json() as {
+            columns: Array<{
+                name: string
+                expression?: string
+            }>
+        }
+        const domains = sql<{
+            email_domain: string
+            email: string
+        }>('SELECT email, email_domain FROM customers LIMIT 1')[0]
+
+        expect(stored.statusCode).toBe(400)
+        expect(added.statusCode, added.body).toBe(200)
+        expect(check.statusCode).toBe(400)
+        expect(structure.columns.find((item) => item.name === 'email_domain')?.expression)
+            .toBe('substr(email, instr(email, \'@\') + 1)')
+        expect(products.columns.find((item) => item.name === 'price_with_vat')?.expression)
+            .toBe('round(price * 1.21, 2)')
+        expect(structure.checks).toEqual([])
+        expect(domains.email.endsWith(`@${domains.email_domain}`)).toBe(true)
+        expect((await alter('customers', {
+            operation: 'dropColumn',
+            column: 'email_domain',
+        })).statusCode).toBe(200)
+    })
+
     it('checks, analyzes and vacuums', async () => {
         const url = `${base}/tables/products/maintenance`
         const checked = (await post(url, {
@@ -862,6 +923,27 @@ describe('SQLite states and transfer', () => {
         expect(csv.body.split('\n')[0]).toBe('name,value,payload')
         expect(text).toContain('CREATE TABLE customers')
         expect(text).toContain('CREATE TRIGGER orders_audit')
+
+        const replaced = await post(`${base}/replace`, {
+            term: '@example.test',
+            replacement: '@mysite.test',
+            tables: ['customers'],
+            confirmText: database,
+        })
+
+        expect(replaced.statusCode, replaced.body).toBe(200)
+        expect(total('customers WHERE instr(email, \'@example.test\') > 0')).toBe(0)
+
+        const structure = (await get(`${base}/export?compression=none&content=structure&table=orders`)).body
+        const data = (await get(`${base}/export?compression=none&content=data&table=customers`)).body
+
+        expect(structure).toMatch(/CREATE TABLE "?orders"? /)
+        expect(structure).toContain('CREATE TRIGGER orders_audit')
+        expect(structure).not.toMatch(/CREATE TABLE "?customers"? /)
+        expect(structure).not.toMatch(/^INSERT INTO/m)
+        expect(data).toContain('INSERT INTO "customers"')
+        expect(data).not.toContain('CREATE')
+        expect(data).not.toContain('sqlite_sequence')
 
         await post('/api/c/lite/databases', {
             name: created,

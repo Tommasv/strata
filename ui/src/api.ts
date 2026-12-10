@@ -15,6 +15,7 @@ export type EngineFeatures = {
     anonymize: boolean
     ignoreForeignKeys: boolean
     slowQueries: boolean
+    processes: boolean
 }
 
 export type Connection = {
@@ -227,9 +228,15 @@ export type Column = {
     key: string
     extra: string
     generated: boolean
+    expression?: string
     collation: string | null
     comment: string
     options?: string[]
+}
+
+export type CheckConstraint = {
+    name: string
+    expression: string
 }
 
 export type Index = {
@@ -260,6 +267,7 @@ export type TableStructure = {
     primaryKey: string[]
     foreignKeys: ForeignKey[]
     referencedBy: ForeignKey[]
+    checks: CheckConstraint[]
     createSql: string
 }
 
@@ -308,6 +316,10 @@ export type QueryResult = {
     insertId: number | null
     durationMs: number
     error: string | null
+    editable?: {
+        table: string
+        primaryKey: string[]
+    }
 }
 
 export type HistoryEntry = {
@@ -639,6 +651,7 @@ export type ImportProgress = {
     table: string | null
     tables: number
     anonymizing?: boolean
+    step?: 'saving' | 'replacing'
 }
 
 export type ImportResult = {
@@ -721,34 +734,8 @@ type ImportState = ImportProgress & {
     error?: string
 }
 
-export const uploadSql = async (
-    connection: string,
-    database: string,
-    file: File,
-    options: UploadOptions,
-): Promise<ImportResult> => {
-    const rulesId = options.anonymize === true && options.rulesFile
-        ? (await post<{
-            id: string
-        }>('/api/anonymize-rules', {
-            text: await options.rulesFile.text(),
-        })).id
-        : ''
-    const uploadId = await uploadFile(file, options.onUpload)
-    const { importId } = await request<{
-        importId: string
-    }>(`${base(connection, database)}/import`, {
-        method: 'POST',
-        headers: {
-            'x-strata-confirm': database,
-            'x-strata-import-id': crypto.randomUUID(),
-            'x-strata-upload': uploadId,
-            'x-strata-save-state': options.saveState ? '1' : '0',
-            'x-strata-anonymize': options.anonymize ? '1' : '0',
-            'x-strata-anonymize-rules': rulesId,
-            'x-strata-anonymized-state': options.anonymize === true && options.anonymizedState === true ? '1' : '0',
-        },
-    })
+const waitForImport = async (importId: string, onProgress: (progress: ImportProgress) => void):
+    Promise<ImportResult> => {
     let failures = 0
 
     for (;;) {
@@ -783,8 +770,66 @@ export const uploadSql = async (
             throw new Error('The server no longer runs this import; it may have restarted')
         }
 
-        options.onProgress(state)
+        onProgress(state)
     }
+}
+
+export const uploadSql = async (
+    connection: string,
+    database: string,
+    file: File,
+    options: UploadOptions,
+): Promise<ImportResult> => {
+    const rulesId = options.anonymize === true && options.rulesFile
+        ? (await post<{
+            id: string
+        }>('/api/anonymize-rules', {
+            text: await options.rulesFile.text(),
+        })).id
+        : ''
+    const uploadId = await uploadFile(file, options.onUpload)
+    const { importId } = await request<{
+        importId: string
+    }>(`${base(connection, database)}/import`, {
+        method: 'POST',
+        headers: {
+            'x-strata-confirm': database,
+            'x-strata-import-id': crypto.randomUUID(),
+            'x-strata-upload': uploadId,
+            'x-strata-save-state': options.saveState ? '1' : '0',
+            'x-strata-anonymize': options.anonymize ? '1' : '0',
+            'x-strata-anonymize-rules': rulesId,
+            'x-strata-anonymized-state': options.anonymize === true && options.anonymizedState === true ? '1' : '0',
+        },
+    })
+
+    return waitForImport(importId, options.onProgress)
+}
+
+export type PullOptions = {
+    source: string
+    sourceDatabase: string
+    saveState: boolean
+    anonymize: boolean
+    anonymizedState: boolean
+    onProgress: (progress: ImportProgress) => void
+}
+
+export const pullDatabase = async (connection: string, database: string, options: PullOptions):
+    Promise<ImportResult> => {
+    const { importId } = await post<{
+        importId: string
+    }>(`${base(connection, database)}/pull`, {
+        source: options.source,
+        sourceDatabase: options.sourceDatabase,
+        confirmText: database,
+        saveState: options.saveState,
+        anonymize: options.anonymize,
+        anonymizedState: options.anonymizedState,
+        importId: crypto.randomUUID(),
+    })
+
+    return waitForImport(importId, options.onProgress)
 }
 
 export const waitForOperation = (operationId: string, onProgress: (operation: Operation) => void):
@@ -883,6 +928,37 @@ export type ServerOverview = {
     }>
 }
 
+export type ReplacePlan = {
+    columns: Array<{
+        table: string
+        column: string
+        rows: number
+        serialized: number
+        changed: number | null
+    }>
+    statements: string[]
+    errors: Array<{
+        table: string
+        error: string
+    }>
+}
+
+export type ServerProcess = {
+    id: number
+    user: string
+    host: string
+    database: string | null
+    command: string
+    state: string | null
+    seconds: number
+    query: string | null
+    transactionSeconds: number | null
+    waiting: string | null
+    blockedBy: number[]
+    blockersGuessed: boolean
+    own: boolean
+}
+
 export type ServerVariable = {
     name: string
     value: string
@@ -913,9 +989,12 @@ export type ServerStatus = {
 
 export const draftKey = (connection: string, database: string): string => `strata:draft:${connection}:${database}`
 
+export const incomingDraftKey = (connection: string, database: string): string =>
+    `strata:incoming:${connection}:${database}`
+
 export const setDraft = (connection: string, database: string, sql: string): void => {
     try {
-        window.localStorage.setItem(draftKey(connection, database), sql)
+        window.localStorage.setItem(incomingDraftKey(connection, database), sql)
     } catch {
         return
     }

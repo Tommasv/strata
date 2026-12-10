@@ -65,3 +65,76 @@ export const tableReferences = (sql: string): TableReference[] | null => attempt
             table,
         }
     }))
+
+export type SelectSource = {
+    schema: string | null
+    table: string
+    columns: string[] | null
+}
+
+const nameOf = (value: unknown): string | null => {
+    if (typeof value === 'string') {
+        return value
+    }
+
+    const inner = (value as {
+        expr?: {
+            value?: unknown
+        }
+    } | null)?.expr?.value
+
+    return typeof inner === 'string' ? inner : null
+}
+
+const plainColumn = (item: Record<string, unknown>): string | null => {
+    const expr = item.expr as Record<string, unknown> | undefined
+
+    if (expr?.type !== 'column_ref') {
+        return null
+    }
+
+    const column = nameOf(expr.column)
+    const alias = nameOf(item.as)
+
+    return column !== null && (alias === null || alias === column) ? column : null
+}
+
+export const singleTableSelect = (sql: string, dialect: Dialect): SelectSource | null => {
+    const ast = parseStatement(sql, dialect)
+    const from = ast?.from as Array<Record<string, unknown>> | null | undefined
+
+    if (
+        ast?.type !== 'select'
+        || ! Array.isArray(from)
+        || from.length !== 1
+        || typeof from[0].table !== 'string'
+        || from[0].join !== undefined
+        || ast.with !== null && ast.with !== undefined
+        || (ast.distinct !== null && ast.distinct !== undefined
+            && (ast.distinct as {
+                type?: unknown
+            }).type !== null)
+        || ast.having !== null && ast.having !== undefined
+        || (ast.groupby !== null && ast.groupby !== undefined
+            && (ast.groupby as {
+                columns?: unknown
+            }).columns !== null)
+        || ast._next !== undefined && ast._next !== null
+    ) {
+        return null
+    }
+
+    const items = ast.columns as Array<Record<string, unknown>>
+    const star = items.length === 1 && plainColumn(items[0]) === '*'
+    const columns = items.map(plainColumn)
+
+    if (! star && columns.some((column) => column === null || column === '*')) {
+        return null
+    }
+
+    return {
+        schema: typeof from[0].db === 'string' ? from[0].db : null,
+        table: from[0].table,
+        columns: star ? null : columns as string[],
+    }
+}

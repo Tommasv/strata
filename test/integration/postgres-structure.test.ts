@@ -15,6 +15,11 @@ type Structure = {
         defaultValue: string | null
         extra: string
         comment: string
+        expression?: string
+    }>
+    checks: Array<{
+        name: string
+        expression: string
     }>
     indexes: Array<{
         name: string
@@ -349,6 +354,92 @@ describe('PostgreSQL structure editing', () => {
         expect(structure.columns[0].extra).toContain('identity')
         expect(structure.columns[1].comment).toBe('Free text')
         expect(structure.indexes.some((index) => index.primary)).toBe(true)
+    })
+
+    it('adds, changes and drops generated columns and CHECK constraints', async () => {
+        const added = await alter('products', {
+            operation: 'addColumn',
+            column: column({
+                name: 'price_doubled',
+                type: 'numeric(12,2)',
+                generated: {
+                    expression: 'price * 2',
+                    stored: true,
+                },
+            }),
+        })
+        const changed = await alter('products', {
+            operation: 'modifyColumn',
+            original: 'price_doubled',
+            column: column({
+                name: 'price_doubled',
+                type: 'numeric(14,2)',
+                generated: {
+                    expression: 'price * 3',
+                    stored: true,
+                },
+            }),
+        })
+        const switched = await alter('products', {
+            operation: 'modifyColumn',
+            original: 'sku',
+            column: column({
+                name: 'sku',
+                type: 'text',
+                generated: {
+                    expression: 'title',
+                    stored: true,
+                },
+            }),
+        }, {
+            preview: true,
+        })
+        const check = await alter('products', {
+            operation: 'addCheck',
+            name: 'products_price_positive',
+            expression: 'price >= 0',
+        })
+        const tripped = await pgQuery('INSERT INTO products (sku, title, price) VALUES (\'NEG\', \'x\', -1)', [],
+            database).then(() => null, (failure: Error) => failure.message)
+        const structure = await structureOf('products')
+        const plain = await alter('products', {
+            operation: 'modifyColumn',
+            original: 'price_doubled',
+            column: column({
+                name: 'price_doubled',
+                type: 'numeric(12,2)',
+            }),
+        })
+        const dropped = await alter('products', {
+            operation: 'dropCheck',
+            name: 'products_price_positive',
+        })
+        const after = await structureOf('products')
+
+        expect(added.statusCode, added.body).toBe(200)
+        expect(changed.statusCode, changed.body).toBe(200)
+        expect(switched.statusCode).toBe(400)
+        expect(check.statusCode, check.body).toBe(200)
+        expect(tripped).toMatch(/products_price_positive/)
+        expect(structure.columns.find((item) => item.name === 'price_doubled')).toMatchObject({
+            extra: 'STORED GENERATED',
+            expression: '(price * (3)::numeric)',
+            defaultValue: null,
+        })
+        expect(structure.checks).toEqual([{
+            name: 'products_price_positive',
+            expression: 'price >= 0::numeric',
+        }])
+        expect(plain.statusCode, plain.body).toBe(200)
+        expect(dropped.statusCode, dropped.body).toBe(200)
+        expect(after.columns.find((item) => item.name === 'price_doubled')?.expression).toBeUndefined()
+        expect(after.checks).toEqual([])
+        await alter('products', {
+            operation: 'dropColumn',
+            column: 'price_doubled',
+        }, {
+            confirmText: 'products',
+        })
     })
 
     it('copies a table with rows, skips generated columns and keeps new ids free', async () => {

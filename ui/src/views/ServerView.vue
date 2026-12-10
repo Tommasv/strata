@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { ArrowLeft, CircleAlert, Gauge, RefreshCw, Search, SlidersHorizontal } from 'lucide-vue-next'
+import { Activity, ArrowLeft, CircleAlert, Gauge, RefreshCw, Search, SlidersHorizontal } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { get, type ServerStatus, type ServerVariable, type StatusMetric } from '../api'
 import { bytes, count } from '../format'
-import { engineLabel, state } from '../state'
+import ProcessList from '../components/ProcessList.vue'
+import { engineLabel, featuresOf, state } from '../state'
 
-type Tab = 'status' | 'variables'
+type Tab = 'status' | 'variables' | 'processes'
 
 type Row = {
     key: string
@@ -29,7 +30,15 @@ const route = useRoute()
 const router = useRouter()
 const connectionId = computed(() => String(route.params.connection))
 const connection = computed(() => state.connections.find((item) => item.id === connectionId.value) ?? null)
-const tab = computed<Tab>(() => route.query.tab === 'variables' ? 'variables' : 'status')
+const hasProcesses = computed(() => featuresOf(connectionId.value).processes)
+const tab = computed<Tab>(() => {
+    if (route.query.tab === 'variables') {
+        return 'variables'
+    }
+
+    return route.query.tab === 'processes' && hasProcesses.value ? 'processes' : 'status'
+})
+const processList = ref<InstanceType<typeof ProcessList> | null>(null)
 const status = ref<ServerStatus | null>(null)
 const variables = ref<ServerVariable[] | null>(null)
 const previous = ref<Map<string, number>>(new Map())
@@ -178,6 +187,12 @@ const remember = () => {
 }
 
 const load = async () => {
+    if (tab.value === 'processes') {
+        await processList.value?.load()
+
+        return
+    }
+
     loading.value = true
     error.value = null
 
@@ -229,7 +244,7 @@ watch(connectionId, () => {
 })
 
 watch([connectionId, tab], () => {
-    if (! loaded.value) {
+    if (tab.value !== 'processes' && ! loaded.value) {
         void load()
     }
 }, {
@@ -252,6 +267,9 @@ watch([connectionId, tab], () => {
                     <button :class="{ active: tab === 'variables' }" @click="show('variables')">
                         <SlidersHorizontal class="icon-sm" />Variables
                     </button>
+                    <button v-if="hasProcesses" :class="{ active: tab === 'processes' }" @click="show('processes')">
+                        <Activity class="icon-sm" />Processes
+                    </button>
                 </div>
                 <span class="spacer" />
                 <span v-if="refreshedAt" class="faint small">Updated {{ refreshedAt.toLocaleTimeString() }}</span>
@@ -263,11 +281,21 @@ watch([connectionId, tab], () => {
                 {{ engineLabel(connectionId) }} ·
                 {{ tab === 'status'
                     ? 'counters since the server started, refresh to see what changed'
-                    : 'global settings in effect right now, read-only' }}
+                    : tab === 'variables'
+                        ? 'global settings in effect right now, read-only'
+                        : 'connections and the statements they run right now, with the locks they wait for' }}
             </p>
         </div>
 
-        <div v-if="error" class="callout error">{{ error }}</div>
+        <ProcessList
+            v-if="tab === 'processes'"
+            ref="processList"
+            :connection="connectionId"
+            :writable="connection?.mode === 'readWrite'"
+            @refreshed="refreshedAt = $event"
+        />
+
+        <div v-else-if="error" class="callout error">{{ error }}</div>
 
         <template v-if="tab === 'status'">
             <div v-if="status === null && ! error" class="metrics">
@@ -285,7 +313,8 @@ watch([connectionId, tab], () => {
             </div>
         </template>
 
-        <div v-if="tab === 'status' && status && status.values.length === 0" class="card empty-state">
+        <template v-if="tab === 'processes'" />
+        <div v-else-if="tab === 'status' && status && status.values.length === 0" class="card empty-state">
             <span class="empty-icon"><Gauge class="icon" /></span>
             <h3>No server status</h3>
             <p>SQLite runs inside Strata, so there is no server keeping counters.</p>
