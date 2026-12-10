@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.10.5 – 2026-12-10
+
+- Relations: clicking a number on a line opens a panel with every key it counts: the referencing table and columns,
+  the referenced table and key columns, the ON DELETE and ON UPDATE rules (cascade and set null stand out) and the
+  constraint name. Pointing at a key highlights its line, and table names open the table.
+- Relations: a table's view shows the number of keys to each neighbouring table next to that table; clicking it opens
+  the same panel.
+- Relations: with all tables shown, typing in Find a table zooms to the matching tables and dims the rest.
+
 ## 0.10.4 – 2026-12-10
 
 - Relations: the number of keys on a line between two groups stays readable at any zoom and is drawn above the

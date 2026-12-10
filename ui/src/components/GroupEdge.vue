@@ -1,5 +1,12 @@
 <script setup lang="ts">
-import { BaseEdge, EdgeLabelRenderer, getBezierPath, useVueFlow, type EdgeProps } from '@vue-flow/core'
+import {
+    BaseEdge,
+    EdgeLabelRenderer,
+    getBezierPath,
+    getSmoothStepPath,
+    useVueFlow,
+    type EdgeProps,
+} from '@vue-flow/core'
 import { computed } from 'vue'
 
 defineOptions({
@@ -10,6 +17,8 @@ const props = defineProps<EdgeProps<{
     count: number
     title: string
     flowId: string
+    smooth?: boolean
+    anchor?: 'source' | 'target' | 'middle'
 }> & {
     state: '' | 'active' | 'faded'
 }>()
@@ -21,23 +30,47 @@ const emit = defineEmits<{
 
 const { viewport } = useVueFlow(props.data.flowId)
 
-const path = computed(() => getBezierPath({
-    sourceX: props.sourceX,
-    sourceY: props.sourceY,
-    sourcePosition: props.sourcePosition,
-    targetX: props.targetX,
-    targetY: props.targetY,
-    targetPosition: props.targetPosition,
-}))
+const path = computed(() => {
+    const ends = {
+        sourceX: props.sourceX,
+        sourceY: props.sourceY,
+        sourcePosition: props.sourcePosition,
+        targetX: props.targetX,
+        targetY: props.targetY,
+        targetPosition: props.targetPosition,
+    }
+
+    return props.data.smooth === true
+        ? getSmoothStepPath({
+            ...ends,
+            borderRadius: 10,
+            offset: 18,
+        })
+        : getBezierPath(ends)
+})
+
+const labelPoint = computed((): [number, number] => {
+    const gap = 22
+
+    if (props.data.anchor === 'source') {
+        return [props.sourceX + Math.sign(props.targetX - props.sourceX) * gap, props.sourceY]
+    }
+
+    if (props.data.anchor === 'target') {
+        return [props.targetX + Math.sign(props.sourceX - props.targetX) * gap, props.targetY]
+    }
+
+    return [path.value[1], path.value[2]]
+})
 
 const labelStyle = computed(() => ({
-    transform: `translate(-50%, -50%) translate(${path.value[1]}px, ${path.value[2]}px) `
-        + `scale(${Math.min(4, 1 / viewport.value.zoom)})`,
+    transform: `translate(-50%, -50%) translate(${labelPoint.value[0]}px, ${labelPoint.value[1]}px) `
+        + `scale(${Math.min(props.data.anchor === undefined ? 4 : 1.6, 1 / viewport.value.zoom)})`,
 }))
 </script>
 
 <template>
-    <BaseEdge :id="id" :path="path[0]" :style="style" />
+    <BaseEdge :id="id" :path="path[0]" :style="style" :marker-end="markerEnd" />
     <EdgeLabelRenderer>
         <button
             class="group-count nodrag nopan"

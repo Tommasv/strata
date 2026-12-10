@@ -231,6 +231,7 @@ onMounted(async () => {
                         :groups="grouped ? groups : []"
                         :only="activeGroup?.tables ?? null"
                         :depth="depth"
+                        :search="query"
                         @open="open"
                         @focus="setFocus"
                         @group="setGroup"
@@ -244,10 +245,15 @@ onMounted(async () => {
                 <span class="spacer" />
                 <span v-if="overviewShown && grouped" class="faint">
                     Tables grouped by their relations · the number on a line counts keys between groups,
-                    point at it to see them · hover a table to see all its relations
+                    click it to list them · hover a table to see all its relations
+                </span>
+                <span v-else-if="overviewShown" class="faint">
+                    Hover a table to see its relations · type in Find a table to zoom to it ·
+                    double-click to browse it
                 </span>
                 <span v-else class="faint">
-                    Hover to highlight · Focus to center a table · double-click to browse it
+                    Hover to highlight · {{ focus === null ? '' : 'click a number to list the keys · ' }}Focus to
+                    center a table · double-click to browse it
                 </span>
             </div>
         </div>

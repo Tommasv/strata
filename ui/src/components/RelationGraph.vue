@@ -5,7 +5,7 @@ import { Handle, MarkerType, Position, useVueFlow, VueFlow, type Edge, type Node
 import '@vue-flow/core/dist/style.css'
 import { MiniMap } from '@vue-flow/minimap'
 import '@vue-flow/minimap/dist/style.css'
-import { Expand, KeyRound, Link2, Maximize, Minus, Plus } from 'lucide-vue-next'
+import { ArrowRight, Expand, KeyRound, Link2, Maximize, Minus, Plus, X } from 'lucide-vue-next'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { ForeignKey, Relations } from '../api'
 import type { DiagramEdge, DiagramGroup, DiagramGroupLink, DiagramTable } from '../diagramExport'
@@ -19,7 +19,9 @@ const props = withDefaults(defineProps<{
     groups?: RelationGroup[]
     only?: string[] | null
     depth?: number
+    search?: string
 }>(), {
+    search: '',
     groups: () => [],
     only: null,
     depth: 1,
@@ -52,6 +54,7 @@ const container = ref<HTMLDivElement | null>(null)
 const hovered = ref<string | null>(null)
 const hoveredLink = ref<string | null>(null)
 const pinnedLink = ref<string | null>(null)
+const hoveredKey = ref<string | null>(null)
 const touched = ref(false)
 const rowHeight = 22
 const headerHeight = 34
@@ -404,7 +407,14 @@ const overviewGraph = (data: Map<string, TableNode>, keys: ForeignKey[]) => {
             data: {
                 base: 'group-edge',
                 count: link.count,
-                groups: [link.from.group.id, link.to.group.id],
+                keys: keys.filter((key) => {
+                    const pair = [groupOf.value.get(key.table)?.id, groupOf.value.get(key.referencedTable)?.id]
+
+                    return pair.includes(link.from.group.id) && pair.includes(link.to.group.id)
+                        && pair[0] !== pair[1]
+                }).map(keyId),
+                from: link.from.group.label,
+                to: link.to.group.label,
                 title: `${link.count} ${link.count === 1 ? 'key' : 'keys'} between ${link.from.group.label} `
                     + `and ${link.to.group.label}`,
                 flowId,
@@ -416,6 +426,23 @@ const overviewGraph = (data: Map<string, TableNode>, keys: ForeignKey[]) => {
         nodes,
         groupEdges,
     }
+}
+
+const keyId = (key: ForeignKey) => `${key.table}.${key.name}`
+
+const pairCounts = (keys: ForeignKey[]): Map<string, ForeignKey[]> => {
+    const pairs = new Map<string, ForeignKey[]>()
+
+    if (props.focus === null) {
+        return pairs
+    }
+
+    for (const key of keys) {
+        const pair = [key.table, key.referencedTable].sort().join('|')
+        pairs.set(pair, [...pairs.get(pair) ?? [], key])
+    }
+
+    return new Map([...pairs.values()].map((members) => [keyId(members[0]), members]))
 }
 
 const graph = computed(() => {
@@ -438,19 +465,21 @@ const graph = computed(() => {
     const handle = (table: string, column: string, side: 'in' | 'out') => data.get(table)?.compact
         ? side
         : `${column}:${side}`
+    const counted = pairCounts(visibleKeys)
     const edges: Edge[] = visibleKeys.map((key) => {
+        const members = counted.get(keyId(key))
         const color = key.inferred ? 'var(--muted)' : 'var(--accent)'
         const cross = grouped !== null
             && groupOf.value.get(key.table)?.id !== groupOf.value.get(key.referencedTable)?.id
         const base = `relation-edge${key.inferred ? ' inferred' : ''}${cross ? ' cross' : ''}`
 
         return {
-            id: `${key.table}.${key.name}`,
+            id: keyId(key),
             source: key.table,
             sourceHandle: handle(key.table, key.columns[0], 'out'),
             target: key.referencedTable,
             targetHandle: handle(key.referencedTable, key.referencedColumns[0], 'in'),
-            type: compact.value ? 'default' : 'smoothstep',
+            type: members !== undefined ? 'counted' : compact.value ? 'default' : 'smoothstep',
             pathOptions: {
                 borderRadius: 10,
                 offset: 18,
@@ -467,6 +496,21 @@ const graph = computed(() => {
             },
             data: {
                 base,
+                ...members === undefined
+                    ? {}
+                    : {
+                        count: members.length,
+                        keys: members.map(keyId),
+                        from: key.table,
+                        to: key.referencedTable,
+                        title: `${members.length} ${members.length === 1 ? 'key' : 'keys'} between ${key.table} `
+                            + `and ${key.referencedTable}`,
+                        smooth: ! compact.value,
+                        anchor: key.referencedTable === props.focus
+                            ? 'source'
+                            : key.table === props.focus ? 'target' : 'middle',
+                        flowId,
+                    },
             },
         }
     })
@@ -479,26 +523,23 @@ const graph = computed(() => {
 
 const activeLink = computed(() => hoveredLink.value ?? pinnedLink.value)
 
-const linkGroups = computed(() => {
+const linkKeys = computed(() => {
+    if (hoveredKey.value !== null) {
+        return new Set([hoveredKey.value])
+    }
+
     const edge = graph.value.edges.find((item) => item.id === activeLink.value)
 
-    return edge === undefined ? null : new Set(edge.data.groups as string[])
+    return edge === undefined ? null : new Set(edge.data.keys as string[])
 })
-
-const linksGroups = (key: ForeignKey, pair: Set<string>): boolean => {
-    const from = groupOf.value.get(key.table)?.id
-    const to = groupOf.value.get(key.referencedTable)?.id
-
-    return from !== undefined && to !== undefined && from !== to && pair.has(from) && pair.has(to)
-}
 
 const related = computed(() => {
     const names = new Set<string>()
-    const pair = linkGroups.value
+    const linked = linkKeys.value
 
-    if (pair !== null) {
+    if (linked !== null) {
         for (const key of props.keys) {
-            if (linksGroups(key, pair)) {
+            if (linked.has(keyId(key))) {
                 names.add(key.table)
                 names.add(key.referencedTable)
             }
@@ -526,26 +567,39 @@ const related = computed(() => {
     return names
 })
 
-const highlighting = computed(() => hovered.value !== null || linkGroups.value !== null)
+const matches = computed(() => {
+    const needle = props.search.trim().toLowerCase()
 
-const keyOfEdge = computed(() => new Map(props.keys.map((key) => [`${key.table}.${key.name}`, key])))
+    return needle === '' || props.focus !== null ? null : new Set(visibleTables.value.map((table) => table.name)
+        .filter((name) => name.toLowerCase().includes(needle)))
+})
 
-type EdgeRef = Pick<Edge, 'id' | 'type' | 'source' | 'target'>
+watch(matches, (found) => {
+    if (found === null || found.size === 0) {
+        return
+    }
+
+    touched.value = true
+    void fitView({
+        nodes: [...found],
+        padding: 0.3,
+        maxZoom: 1,
+        duration: 400,
+    })
+})
+
+const highlighting = computed(() => hovered.value !== null || linkKeys.value !== null)
+
+type EdgeRef = Pick<Edge, 'id' | 'source' | 'target'>
 
 const edgeActive = (edge: EdgeRef): boolean => {
-    const pair = linkGroups.value
+    const linked = linkKeys.value
 
-    if (pair === null) {
+    if (linked === null) {
         return edge.source === hovered.value || edge.target === hovered.value
     }
 
-    if (edge.type === 'group') {
-        return edge.id === activeLink.value
-    }
-
-    const key = keyOfEdge.value.get(edge.id)
-
-    return key !== undefined && linksGroups(key, pair)
+    return edge.id === activeLink.value || linked.has(edge.id)
 }
 
 const linkState = (edge: EdgeRef): '' | 'active' | 'faded' => {
@@ -556,12 +610,43 @@ const linkState = (edge: EdgeRef): '' | 'active' | 'faded' => {
     return edgeActive(edge) ? 'active' : 'faded'
 }
 
-watch([hovered, activeLink], () => {
+watch([hovered, linkKeys, matches], () => {
     for (const edge of flowEdges.value) {
-        const state = linkState(edge)
+        const searched = matches.value !== null && ! highlighting.value
+        const state = searched
+            ? matches.value?.has(edge.source) || matches.value?.has(edge.target) ? 'active' : 'faded'
+            : linkState(edge)
         edge.class = `${String(edge.data?.base ?? 'relation-edge')}${state === '' ? '' : ` ${state}`}`
         edge.zIndex = state === 'active' ? 5 : 0
     }
+})
+
+const pinnedKeys = computed(() => {
+    const edge = graph.value.edges.find((item) => item.id === pinnedLink.value)
+
+    if (edge === undefined) {
+        return null
+    }
+
+    const ids = new Set(edge.data.keys as string[])
+
+    return {
+        from: String(edge.data.from),
+        to: String(edge.data.to),
+        keys: props.keys.filter((key) => ids.has(keyId(key))),
+    }
+})
+
+const ruleName = (rule: string) => rule === '' ? 'no action' : rule.toLowerCase()
+
+const ruleTone = (rule: string) => {
+    const name = ruleName(rule)
+
+    return name === 'cascade' || name === 'set null' ? name.replace(' ', '-') : ''
+}
+
+watch(pinnedLink, () => {
+    hoveredKey.value = null
 })
 
 const pickLink = (id: string) => {
@@ -740,7 +825,7 @@ onBeforeUnmount(() => {
                 aria-label="Overview of the diagram"
                 class="minimap"
             />
-            <template #edge-group="edge">
+            <template v-for="kind in ['group', 'counted']" :key="kind" #[`edge-${kind}`]="edge">
                 <GroupEdge
                     v-bind="edge"
                     :state="linkState(edge)"
@@ -787,7 +872,8 @@ onBeforeUnmount(() => {
                     :class="{
                         focused: data.focused,
                         compact: data.compact,
-                        dimmed: highlighting && ! related.has(data.name),
+                        dimmed: highlighting ? ! related.has(data.name) : matches !== null && ! matches.has(data.name),
+                        match: ! highlighting && matches !== null && matches.has(data.name),
                         lit: highlighting && hovered !== data.name && related.has(data.name),
                     }"
                     @mouseenter="hovered = data.name"
@@ -849,6 +935,69 @@ onBeforeUnmount(() => {
                 </div>
             </template>
         </VueFlow>
+        <div v-if="pinnedKeys" class="keys-panel">
+            <div class="keys-head">
+                <div class="keys-title">
+                    <span>{{ pinnedKeys.from }} ↔ {{ pinnedKeys.to }}</span>
+                    <span class="keys-count">
+                        {{ pinnedKeys.keys.length }} {{ pinnedKeys.keys.length === 1 ? 'key' : 'keys' }}
+                    </span>
+                </div>
+                <button class="btn ghost icon-only" title="Close" @click="pinnedLink = null">
+                    <X class="icon-sm" />
+                </button>
+            </div>
+            <div class="keys-list">
+                <div
+                    v-for="key in pinnedKeys.keys"
+                    :key="keyId(key)"
+                    class="key-card"
+                    @mouseenter="hoveredKey = keyId(key)"
+                    @mouseleave="hoveredKey = null"
+                >
+                    <div class="key-ends">
+                        <div class="key-end">
+                            <button class="key-table" :title="`Open ${key.table}`" @click="emit('open', key.table)">
+                                {{ key.table }}
+                            </button>
+                            <span v-for="column in key.columns" :key="column" class="key-column">
+                                <Link2 class="key-icon link-icon" />
+                                <span class="key-column-name">{{ column }}</span>
+                            </span>
+                        </div>
+                        <div class="key-arrow">
+                            <span class="key-line" :class="{ inferred: key.inferred }" />
+                            <ArrowRight class="key-arrow-icon" />
+                        </div>
+                        <div class="key-end">
+                            <button
+                                class="key-table"
+                                :title="`Open ${key.referencedTable}`"
+                                @click="emit('open', key.referencedTable)"
+                            >
+                                {{ key.referencedTable }}
+                            </button>
+                            <span v-for="column in key.referencedColumns" :key="column" class="key-column">
+                                <KeyRound class="key-icon key-icon-primary" />
+                                <span class="key-column-name">{{ column }}</span>
+                            </span>
+                        </div>
+                    </div>
+                    <div class="key-meta">
+                        <span v-if="key.inferred" class="key-rule">inferred from the column name</span>
+                        <template v-else>
+                            <span class="key-rule" :class="ruleTone(key.onDelete)">
+                                on delete {{ ruleName(key.onDelete) }}
+                            </span>
+                            <span class="key-rule" :class="ruleTone(key.onUpdate)">
+                                on update {{ ruleName(key.onUpdate) }}
+                            </span>
+                            <span class="key-name" :title="key.name">{{ key.name }}</span>
+                        </template>
+                    </div>
+                </div>
+            </div>
+        </div>
         <div class="controls">
             <button class="btn ghost icon-only" title="Zoom in" @click="zoom('in')"><Plus class="icon-sm" /></button>
             <button class="btn ghost icon-only" title="Zoom out" @click="zoom('out')"><Minus class="icon-sm" /></button>
@@ -1006,6 +1155,203 @@ onBeforeUnmount(() => {
 
 .table-node.lit {
     border-color: var(--accent);
+}
+
+.table-node.match {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow-lg);
+}
+
+.keys-panel {
+    position: absolute;
+    top: 12px;
+    right: 12px;
+    z-index: 6;
+    display: flex;
+    flex-direction: column;
+    width: min(420px, calc(100% - 24px));
+    max-height: calc(100% - 24px);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--surface);
+    box-shadow: var(--shadow-lg);
+}
+
+.keys-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 8px 10px 14px;
+    border-bottom: 1px solid var(--border);
+}
+
+.keys-title {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 650;
+}
+
+.keys-count {
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 500;
+}
+
+.keys-list {
+    overflow-y: auto;
+    padding: 8px;
+    background: var(--bg);
+    border-radius: 0 0 12px 12px;
+}
+
+.key-card {
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface);
+    transition: border-color 0.12s, background 0.12s;
+}
+
+.key-card + .key-card {
+    margin-top: 6px;
+}
+
+.key-card:hover {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent-soft) 40%, var(--surface));
+}
+
+.key-ends {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 44px minmax(0, 1fr);
+    align-items: start;
+    gap: 6px;
+}
+
+.key-end {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+}
+
+.key-table {
+    overflow: hidden;
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--text);
+    font-size: 12.5px;
+    font-weight: 650;
+    text-align: left;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.key-table:hover {
+    color: var(--accent-text);
+    text-decoration: underline;
+}
+
+.key-column {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    align-self: flex-start;
+    max-width: 100%;
+    overflow: hidden;
+    padding: 2px 7px;
+    border-radius: 6px;
+    background: var(--surface-2);
+    color: var(--text-2);
+    font-family: var(--mono);
+    font-size: 11.5px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.key-column-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.key-icon {
+    width: 11px;
+    height: 11px;
+    flex-shrink: 0;
+}
+
+.key-icon-primary {
+    color: var(--warning);
+}
+
+.key-arrow {
+    display: flex;
+    align-items: center;
+    height: 100%;
+    min-height: 40px;
+    padding-top: 22px;
+    color: var(--accent);
+}
+
+.key-line {
+    flex: 1;
+    border-top: 2px solid var(--accent);
+}
+
+.key-line.inferred {
+    border-top-style: dashed;
+    border-top-color: var(--muted);
+}
+
+.key-arrow-icon {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+    margin-left: -6px;
+}
+
+.key-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 6px;
+    margin-top: 8px;
+}
+
+.key-rule {
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--surface-2);
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.key-rule.cascade {
+    background: var(--warning-soft);
+    color: var(--warning-text);
+}
+
+.key-rule.set-null {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+}
+
+.key-name {
+    overflow: hidden;
+    margin-left: auto;
+    color: var(--faint);
+    font-family: var(--mono);
+    font-size: 11px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .table-node.dimmed {
