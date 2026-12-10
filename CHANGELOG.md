@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.11.0 – 2026-12-10
+
+- Export: choose everything, the structure only or the rows only (`INSERT` statements for tables that already exist),
+  for all tables or only some of them.
+- Copy from another server: fill a database from a database of another connection in one step, with the current state
+  saved first, personal data replaced before it is stored and the result saved as a state if you like. Nothing is
+  stored in between.
+- Copy a table into another database of the same MariaDB server, with or without its rows.
+- Server → Processes: connections and the statements they run, refreshed every 3 seconds, with lock waits and the
+  connection that holds the lock, transactions left open, and Stop query or Close connection.
+- Find and replace: replace a text in every text column of every table of a database. The preview counts the rows
+  per column and leaves values that look like serialized PHP alone; the change runs in one transaction, optionally
+  with a state saved first.
+- Query editor: tabs that can be named and are kept in the browser per database, a Format button, and the results of
+  a `SELECT` from one table with a primary key can be edited in place.
+- Structure: computed (generated) columns, virtual or stored, and CHECK constraints can be added, changed and dropped,
+  as far as the database allows it (MariaDB cannot turn a virtual column into a stored one, PostgreSQL changes the
+  expression from version 17, SQLite adds only virtual columns at the end and no CHECK constraints to an existing
+  table). The structure shows the expression of a computed column and the CHECK constraints of a table.
 ## 0.10.5 – 2026-12-10
 
 - Relations: clicking a number on a line opens a panel with every key it counts: the referencing table and columns,

@@ -14,9 +14,10 @@ Everything Strata does, with the details of each feature. Back to the [README](.
 | Live queries | Watch what the application sends to the server for 10 minutes, grouped, with N+1 detection |
 | Slow queries | Record slow queries for a while or open a slow query log, grouped by shape and sorted by total time, and check the worst ones with the advisor; for MariaDB also collect them in the background (off until you turn it on per database), compare before and after a change and find duplicate and unused indexes |
 | Migration check | MariaDB and MySQL: say for each statement of a migration whether the server changes the table instantly, rebuilds it in place or copies it while writes wait, with the real table size, an estimate and a safer form; try it on the database with a state saved first, see the real time of each statement and what changed, and undo it with one click; `strata migration-check` exits with 1 for CI |
-| Structure editing | Create tables with columns and a primary key; add, change, drop and drag columns into place; indexes and foreign keys; rename, copy (with or without rows), empty or drop tables; optional state first |
+| Structure editing | Create tables with columns and a primary key; add, change, drop and drag columns into place; computed (generated) columns, virtual or stored; CHECK constraints; indexes and foreign keys; rename, copy (with or without rows, on MariaDB also into another database), empty or drop tables; optional state first |
 | Views and routines | List views, triggers, procedures, functions and events with their definitions; create, edit and drop them from templates, with the old definition put back when a new one fails |
 | Table operations | Change the storage engine, convert the collation, set the comment and the next AUTO_INCREMENT; CHECK, ANALYZE, OPTIMIZE and REPAIR (VACUUM and REINDEX in PostgreSQL and SQLite) |
+| Processes | Connections and the statements they run, refreshed every 3 seconds: who waits for a lock and who holds it, transactions left open, and Stop query or Close connection for each |
 | Server status | Key counters (connections, queries per second, cache hit rate, temporary tables on disk, slow queries), then status values and global variables sorted into groups (connections, InnoDB, logging, replication…). By default only non-zero counters and variables changed from the default show, with where each was set |
 | Database list | Databases sharing a prefix (`shop_dev`, `shop_test`) are grouped on their own; pin databases to the top, make your own groups, drag databases and groups above or below others to set your own order (drop a database on the middle of a folder to put it in that group; everything also works from the ⋯ menu with Move up and Move down, also on a phone) or sort the list by name, size or last opened. The layout is kept per user and connection in `strata.sqlite` and follows databases renamed or deleted in Strata |
 | Jump anywhere | ⌘K / Ctrl+K palette over databases, tables and pages |
@@ -27,8 +28,9 @@ Everything Strata does, with the details of each feature. Back to the [README](.
 | Foreign keys | Click a value to open the referenced row; see which rows reference the current one and how many |
 | Relations | Diagram with column-to-column arrows for the database and per table (references and referenced by), plus relations inferred from `*_id` names (dashed); large schemas are shown as groups of related tables with the number of keys between groups, a minimap and each group on its own, or ungrouped as an alphabetical grid, and Find a table zooms to the matches; a table's view shows the number of keys to each neighbour, and clicking any number lists those keys with their columns and ON DELETE / ON UPDATE rules; download the shown diagram as SVG (plain shapes and text) or PNG |
 | Search | Find a value in every table of a database, with a row limit and a timeout per table |
-| Query editor | SQL editor with completion, multiple statements, history with search and favourites, results as a table or a bar or line chart |
-| Import and export | Database dump (gzip, zstd or plain), SQL import of any size (uploaded in chunks) with optional anonymization, CSV/JSON/SQL export of tables and results, CSV import |
+| Find and replace | Replace a text in every text column of every table: a preview counts the rows per column, values that look like serialized PHP are left alone, everything changes in one transaction with an optional state first |
+| Query editor | SQL editor with tabs (named, kept in the browser per database), completion, formatting, multiple statements, history with search and favourites, results as a table or a bar or line chart; results of a `SELECT` from one table with a primary key can be edited in place |
+| Import and export | Database dump (gzip, zstd or plain) of everything, the structure only or the rows only, of all tables or chosen ones; SQL import of any size (uploaded in chunks) with optional anonymization; copy a database from another connection straight into this one, with a state saved first and personal data replaced on the way if you like; CSV/JSON/SQL export of tables and results, CSV import |
 | States | Named states per database, restore with confirmation, automatic save before every restore, compare a state with the current data or with another state (tables, added, removed and changed rows), data per git branch, clean-up |
 | Migrations | Doctrine, Nextras, Phinx and Laravel migration logs next to the states, with the state saved before each migration and a way back to it |
 | Query check | Measure the queries you use before a migration and again after it: which got slower, lost an index or fail, with an index suggestion and the way back to the state saved before; `strata check` exits with 1 for CI and scripts |
@@ -38,7 +40,8 @@ Everything Strata does, with the details of each feature. Back to the [README](.
 | Ask AI | Optional: send a description of a query (its tables, relations, indexes, plan and the advisor findings, never row contents) to Claude and talk about how to make it faster, or copy the description as a prompt |
 
 Everything above works for MariaDB and PostgreSQL. [PostgreSQL](databases.md#postgresql) describes where it works
-differently. [SQLite](databases.md#sqlite) has everything except live queries and anonymized copies.
+differently. [SQLite](databases.md#sqlite) has everything except live queries, anonymized copies, processes and CHECK
+constraints on an existing table.
 
 ## Database states
 
@@ -269,6 +272,20 @@ findings next to each shape; opening a shape shows the full advisor report.
   explain them.
 - Log file: a MariaDB slow query log or a PostgreSQL log written with `log_min_duration_statement`, also as
   `.gz` or `.zst`. The file is read on the fly and not stored.
+
+## Processes
+
+Server → Processes lists the connections and what they run, refreshed every 3 seconds while the tab is visible. Idle
+connections and Strata's own are hidden until you switch them on, except a connection that holds a transaction open
+or blocks another one.
+
+- A connection that waits for a lock is shown on top with what it waits for and who holds it. PostgreSQL names the
+  holder (`pg_blocking_pids`); MariaDB names it for row locks (`information_schema.INNODB_LOCK_WAITS`) and for
+  metadata locks only with the `METADATA_LOCK_INFO` plugin; without it Strata lists the connections that were already
+  open when the wait began and says it is a guess.
+- Stop query cancels the running statement and keeps the connection (`KILL QUERY`, `pg_cancel_backend`); Close ends
+  the connection and rolls back its transaction (`KILL CONNECTION`, `pg_terminate_backend`). Both need a `readWrite`
+  connection and are never offered for Strata's own connections.
 
 ## Query advisor rules
 

@@ -235,7 +235,10 @@ const rowLink = (hit: SearchHit, row: Row) => ({
             <section v-else-if="plan" class="card">
                 <div class="card-head">
                     <Replace class="icon-sm faint" />
-                    <h3>{{ count(changing) }} rows in {{ changingColumns }} columns</h3>
+                    <h3>
+                        {{ count(changing) }} {{ changing === 1 ? 'row' : 'rows' }} in {{ changingColumns }}
+                        {{ changingColumns === 1 ? 'column' : 'columns' }}
+                    </h3>
                     <span v-if="skipped > 0" class="badge warning">{{ count(skipped) }} serialized skipped</span>
                     <span class="spacer" />
                     <button class="btn ghost" @click="showStatements = ! showStatements">

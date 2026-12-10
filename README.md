@@ -132,7 +132,7 @@ server you already run.
 Run the published image without the demo databases and add your servers in Settings (the gear in the top bar):
 
 ```bash
-docker run -d --name strata -p 127.0.0.1:4590:80 -v strata-data:/app/data ghcr.io/tommasv/strata:0.10
+docker run -d --name strata -p 127.0.0.1:4590:80 -v strata-data:/app/data ghcr.io/tommasv/strata:0.11
 ```
 
 Strata then runs at <http://localhost:4590>. A server running on your machine is reachable from the container as
@@ -158,7 +158,7 @@ With the compose file use `docker compose exec strata strata …` instead. To ru
 ## Documentation
 
 - [Features](docs/features.md): states, migrations, the query check, the command line, the migration check, collected
-  queries, data per git branch, anonymized copies, live and slow queries, and the advisor rules.
+  queries, data per git branch, anonymized copies, live and slow queries, processes and the advisor rules.
 - [PostgreSQL and SQLite](docs/databases.md): where they work differently.
 - [Configuration](docs/configuration.md): running without Docker, Settings, the connections file, environment
   variables, database privileges and asking Claude about a query.
