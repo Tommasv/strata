@@ -8,6 +8,9 @@
 
 ## 0.11.0 – 2026-12-10
 
+- Changed: importing an SQL file on MariaDB skips the dump's own `CREATE DATABASE` and `USE` statements, so a dump of
+  one database always ends up in the database you import it into. Before, a dump made with `--databases` wrote back
+  into the database it came from.
 - Export: choose everything, the structure only or the rows only (`INSERT` statements for tables that already exist),
   for all tables or only some of them.
 - Copy from another server: fill a database from a database of another connection in one step, with the current state
