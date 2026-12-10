@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.0 – 2026-12-10
 
 - The number range in the column menu shows the smallest and largest value of the rows that match the other
   filters, from a new value range endpoint.
