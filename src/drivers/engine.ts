@@ -19,6 +19,7 @@ import type {
     Column,
     Compression,
     DatabaseSummary,
+    DatabaseUser,
     DumpOptions,
     Filter,
     ValueCounts,
@@ -48,6 +49,7 @@ import type {
     TablePlan,
     TableStructure,
     TableSummary,
+    UserChange,
 } from './types.js'
 
 export type EngineFeatures = {
@@ -63,6 +65,7 @@ export type EngineFeatures = {
     ignoreForeignKeys: boolean
     slowQueries: boolean
     processes: boolean
+    users: boolean
 }
 
 export type StateTable = {
@@ -241,6 +244,8 @@ export type Engine = {
     serverStatus: () => Promise<ServerStatus>
     processes: () => Promise<ServerProcess[]>
     killProcess: (id: number, connection: boolean) => Promise<void>
+    users: () => Promise<DatabaseUser[]>
+    changeUser: (change: UserChange, run: boolean) => Promise<string>
     states: StateDriver
     live: LiveWatcher
     slowLog: SlowLogWatcher

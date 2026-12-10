@@ -1,13 +1,14 @@
 <script setup lang="ts">
-import { Activity, ArrowLeft, CircleAlert, Gauge, RefreshCw, Search, SlidersHorizontal } from 'lucide-vue-next'
+import { Activity, ArrowLeft, CircleAlert, Gauge, RefreshCw, Search, SlidersHorizontal, Users } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { get, type ServerStatus, type ServerVariable, type StatusMetric } from '../api'
 import { bytes, count } from '../format'
 import ProcessList from '../components/ProcessList.vue'
+import UserList from '../components/UserList.vue'
 import { engineLabel, featuresOf, state } from '../state'
 
-type Tab = 'status' | 'variables' | 'processes'
+type Tab = 'status' | 'variables' | 'processes' | 'users'
 
 type Row = {
     key: string
@@ -31,14 +32,21 @@ const router = useRouter()
 const connectionId = computed(() => String(route.params.connection))
 const connection = computed(() => state.connections.find((item) => item.id === connectionId.value) ?? null)
 const hasProcesses = computed(() => featuresOf(connectionId.value).processes)
+const hasUsers = computed(() => featuresOf(connectionId.value).users)
+const ownTab = computed(() => tab.value === 'processes' || tab.value === 'users')
 const tab = computed<Tab>(() => {
     if (route.query.tab === 'variables') {
         return 'variables'
     }
 
+    if (route.query.tab === 'users' && hasUsers.value) {
+        return 'users'
+    }
+
     return route.query.tab === 'processes' && hasProcesses.value ? 'processes' : 'status'
 })
 const processList = ref<InstanceType<typeof ProcessList> | null>(null)
+const userList = ref<InstanceType<typeof UserList> | null>(null)
 const status = ref<ServerStatus | null>(null)
 const variables = ref<ServerVariable[] | null>(null)
 const previous = ref<Map<string, number>>(new Map())
@@ -193,6 +201,12 @@ const load = async () => {
         return
     }
 
+    if (tab.value === 'users') {
+        await userList.value?.load()
+
+        return
+    }
+
     loading.value = true
     error.value = null
 
@@ -244,7 +258,7 @@ watch(connectionId, () => {
 })
 
 watch([connectionId, tab], () => {
-    if (tab.value !== 'processes' && ! loaded.value) {
+    if (! ownTab.value && ! loaded.value) {
         void load()
     }
 }, {
@@ -270,6 +284,9 @@ watch([connectionId, tab], () => {
                     <button v-if="hasProcesses" :class="{ active: tab === 'processes' }" @click="show('processes')">
                         <Activity class="icon-sm" />Processes
                     </button>
+                    <button v-if="hasUsers" :class="{ active: tab === 'users' }" @click="show('users')">
+                        <Users class="icon-sm" />Users
+                    </button>
                 </div>
                 <span class="spacer" />
                 <span v-if="refreshedAt" class="faint small">Updated {{ refreshedAt.toLocaleTimeString() }}</span>
@@ -283,13 +300,23 @@ watch([connectionId, tab], () => {
                     ? 'counters since the server started, refresh to see what changed'
                     : tab === 'variables'
                         ? 'global settings in effect right now, read-only'
-                        : 'connections and the statements they run right now, with the locks they wait for' }}
+                        : tab === 'users'
+                            ? 'accounts that can log in and the databases they may read or change'
+                            : 'connections and the statements they run right now, with the locks they wait for' }}
             </p>
         </div>
 
         <ProcessList
             v-if="tab === 'processes'"
             ref="processList"
+            :connection="connectionId"
+            :writable="connection?.mode === 'readWrite'"
+            @refreshed="refreshedAt = $event"
+        />
+
+        <UserList
+            v-else-if="tab === 'users'"
+            ref="userList"
             :connection="connectionId"
             :writable="connection?.mode === 'readWrite'"
             @refreshed="refreshedAt = $event"
@@ -313,7 +340,7 @@ watch([connectionId, tab], () => {
             </div>
         </template>
 
-        <template v-if="tab === 'processes'" />
+        <template v-if="ownTab" />
         <div v-else-if="tab === 'status' && status && status.values.length === 0" class="card empty-state">
             <span class="empty-icon"><Gauge class="icon" /></span>
             <h3>No server status</h3>

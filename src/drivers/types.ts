@@ -608,3 +608,56 @@ export type ServerProcess = {
     blockersGuessed: boolean
     own: boolean
 }
+
+export type GrantLevel = 'read' | 'write' | 'full'
+
+export type UserDatabaseAccess = {
+    database: string
+    level: GrantLevel | 'owner' | 'custom'
+    privileges: string[]
+}
+
+export type DatabaseUser = {
+    name: string
+    host: string | null
+    login: boolean
+    superuser: boolean
+    attributes: string[]
+    own: boolean
+    databases: UserDatabaseAccess[]
+    grants: string[]
+}
+
+export type UserChange =
+    | {
+        action: 'create'
+        name: string
+        host: string | null
+        password: string
+        database: string | null
+        level: GrantLevel | null
+    }
+    | {
+        action: 'password'
+        name: string
+        host: string | null
+        password: string
+    }
+    | {
+        action: 'grant'
+        name: string
+        host: string | null
+        database: string
+        level: GrantLevel | 'none'
+    }
+    | {
+        action: 'drop'
+        name: string
+        host: string | null
+    }
+
+export type UserStep = {
+    sql: string
+    shown: string
+    database: string | null
+}

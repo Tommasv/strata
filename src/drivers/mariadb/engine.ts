@@ -11,6 +11,7 @@ import { applyRules, sampleColumns } from './anonymize.js'
 import { importAnonymized } from './anonymizedImport.js'
 import { countRows, readRows, referencingRows, valueCounts, valueRange } from './browse.js'
 import { killProcess, listProcesses } from './processes.js'
+import { changeUser, listUsers } from './users.js'
 import { createClient, select, useDatabase, withConnection, type Client } from './client.js'
 import { duplicateDatabase, renameDatabase, retargetSnapshots } from './copy.js'
 import { createDatabase, listCollations } from './databases.js'
@@ -154,6 +155,7 @@ export const createMariadbEngine = (config: ConnectionConfig): MariadbEngine => 
             ignoreForeignKeys: true,
             slowQueries: true,
             processes: true,
+            users: true,
         },
         listDatabases: () => listDatabases(client),
         databaseExists: (database) => databaseExists(client, database),
@@ -256,6 +258,8 @@ export const createMariadbEngine = (config: ConnectionConfig): MariadbEngine => 
         serverStatus: () => serverStatus(client),
         processes: () => listProcesses(client),
         killProcess: (id, connection) => killProcess(client, id, connection),
+        users: () => listUsers(client),
+        changeUser: (change, run) => changeUser(client, change, run),
         states: createStates(client),
         live,
         slowLog,

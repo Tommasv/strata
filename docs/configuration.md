@@ -138,6 +138,10 @@ GRANT pg_read_all_stats TO strata;
 ALTER DATABASE shop OWNER TO strata;
 ```
 
+Server → Users works with whatever the user may do: on MariaDB managing other users needs `CREATE USER` and
+`GRANT OPTION` on the databases it hands out (and `SELECT` on `mysql.user` to list them), on PostgreSQL `CREATEROLE`,
+and changing the rights on a database's tables needs to own them.
+
 ## Asking Claude about a query
 
 Ask AI in the query editor prepares a plain description of the query for Claude: the query, the server settings

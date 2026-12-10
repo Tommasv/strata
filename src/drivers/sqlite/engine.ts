@@ -143,6 +143,7 @@ export const createSqliteEngine = (config: ConnectionConfig, dataDir: string): S
             ignoreForeignKeys: true,
             slowQueries: false,
             processes: false,
+            users: false,
         },
         listDatabases: async () => listDatabases(client),
         databaseExists: async (database) => databaseExists(client, database),
@@ -212,6 +213,8 @@ export const createSqliteEngine = (config: ConnectionConfig, dataDir: string): S
         }),
         processes: async () => [],
         killProcess: unavailable('Stopping queries'),
+        users: async () => [],
+        changeUser: unavailable('Database users'),
         states,
         slowLog: {
             startNotice: null,

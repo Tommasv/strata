@@ -124,6 +124,7 @@ const mariadbFeatures: EngineFeatures = {
     ignoreForeignKeys: true,
     slowQueries: true,
     processes: true,
+    users: true,
 }
 
 export const featuresOf = (connection: string): EngineFeatures =>

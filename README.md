@@ -158,7 +158,8 @@ With the compose file use `docker compose exec strata strata …` instead. To ru
 ## Documentation
 
 - [Features](docs/features.md): states, migrations, the query check, the command line, the migration check, collected
-  queries, data per git branch, anonymized copies, live and slow queries, processes and the advisor rules.
+  queries, data per git branch, anonymized copies, live and slow queries, processes, database users and the advisor
+  rules.
 - [PostgreSQL and SQLite](docs/databases.md): where they work differently.
 - [Configuration](docs/configuration.md): running without Docker, Settings, the connections file, environment
   variables, database privileges and asking Claude about a query.

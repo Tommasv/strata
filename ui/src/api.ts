@@ -16,6 +16,7 @@ export type EngineFeatures = {
     ignoreForeignKeys: boolean
     slowQueries: boolean
     processes: boolean
+    users: boolean
 }
 
 export type Connection = {
@@ -1031,4 +1032,21 @@ export type SlowLogFile = {
     format: 'mariadb' | 'postgres' | null
     total: number
     groups: SlowGroup[]
+}
+
+export type GrantLevel = 'read' | 'write' | 'full'
+
+export type DatabaseUser = {
+    name: string
+    host: string | null
+    login: boolean
+    superuser: boolean
+    attributes: string[]
+    own: boolean
+    databases: Array<{
+        database: string
+        level: GrantLevel | 'owner' | 'custom'
+        privileges: string[]
+    }>
+    grants: string[]
 }

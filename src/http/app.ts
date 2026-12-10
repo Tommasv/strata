@@ -41,6 +41,7 @@ import {
 } from '../drivers/anonymize.js'
 import { importThenAnonymize } from '../drivers/anonymizedImport.js'
 import { replaceRequest } from '../drivers/replace.js'
+import { userChange } from '../drivers/users.js'
 import { singleTableSelect, type Dialect } from '../parse.js'
 import {
     createRulesFileStore,
@@ -2544,6 +2545,65 @@ export const createApp = (options: AppOptions): {
 
         return {
             ok: true,
+        }
+    })
+
+    app.get<{
+        Params: {
+            connection: string
+        }
+    }>('/api/c/:connection/server/users', async (request) => {
+        const engine = clientFor(request.params.connection)
+
+        if (! engine.features.users) {
+            throw new InvalidRequestError(`${engine.config.label} has no database users`)
+        }
+
+        return engine.users()
+    })
+
+    app.post<{
+        Params: {
+            connection: string
+        }
+        Body: Record<string, unknown> | undefined
+    }>('/api/c/:connection/server/users', async (request) => {
+        const engine = clientFor(request.params.connection)
+
+        if (! engine.features.users) {
+            throw new InvalidRequestError(`${engine.config.label} has no database users`)
+        }
+
+        assertConnectionWritable(engine)
+
+        const change = userChange(request.body, engine.kind === 'mariadb')
+        const database = 'database' in change ? change.database : null
+
+        if (database !== null && ! await engine.databaseExists(database)) {
+            throw new NotFoundError(`Database ${database} does not exist`)
+        }
+
+        const sql = await engine.changeUser(change, false)
+
+        if (request.body?.preview === true) {
+            return {
+                sql,
+            }
+        }
+
+        const label = change.host === null ? change.name : `${change.name}@${change.host}`
+
+        if (change.action === 'drop') {
+            if (request.body?.confirmText !== change.name) {
+                throw new ConfirmationRequired(`Delete user ${label}? Type the user name to confirm.`, 'typed',
+                    change.name)
+            }
+        } else if (request.body?.confirmed !== true) {
+            throw new ConfirmationRequired(`Change user ${label}?`, 'click', null)
+        }
+
+        return {
+            sql: await engine.changeUser(change, true),
         }
     })
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Server → Users on MariaDB and PostgreSQL: the users with the databases they may read or change; create a user,
+  change a password, set read, read & write, full or no access per database, or delete a user, always with the SQL
+  shown first. Passwords are sent only as a hash (MariaDB native hash, PostgreSQL SCRAM-SHA-256 verifier).
+
 ## 0.11.0 – 2026-12-10
 
 - Export: choose everything, the structure only or the rows only (`INSERT` statements for tables that already exist),

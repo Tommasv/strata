@@ -18,6 +18,7 @@ Everything Strata does, with the details of each feature. Back to the [README](.
 | Views and routines | List views, triggers, procedures, functions and events with their definitions; create, edit and drop them from templates, with the old definition put back when a new one fails |
 | Table operations | Change the storage engine, convert the collation, set the comment and the next AUTO_INCREMENT; CHECK, ANALYZE, OPTIMIZE and REPAIR (VACUUM and REINDEX in PostgreSQL and SQLite) |
 | Processes | Connections and the statements they run, refreshed every 3 seconds: who waits for a lock and who holds it, transactions left open, and Stop query or Close connection for each |
+| Users | Database users with the databases they may use (read, read & write, full, owner on PostgreSQL); create a user, change a password, set the rights per database or delete a user, always with the SQL shown first. Passwords are sent to the server only as a hash, and Strata's own user cannot be changed |
 | Server status | Key counters (connections, queries per second, cache hit rate, temporary tables on disk, slow queries), then status values and global variables sorted into groups (connections, InnoDB, logging, replication…). By default only non-zero counters and variables changed from the default show, with where each was set |
 | Database list | Databases sharing a prefix (`shop_dev`, `shop_test`) are grouped on their own; pin databases to the top, make your own groups, drag databases and groups above or below others to set your own order (drop a database on the middle of a folder to put it in that group; everything also works from the ⋯ menu with Move up and Move down, also on a phone) or sort the list by name, size or last opened. The layout is kept per user and connection in `strata.sqlite` and follows databases renamed or deleted in Strata |
 | Jump anywhere | ⌘K / Ctrl+K palette over databases, tables and pages |
@@ -40,8 +41,8 @@ Everything Strata does, with the details of each feature. Back to the [README](.
 | Ask AI | Optional: send a description of a query (its tables, relations, indexes, plan and the advisor findings, never row contents) to Claude and talk about how to make it faster, or copy the description as a prompt |
 
 Everything above works for MariaDB and PostgreSQL. [PostgreSQL](databases.md#postgresql) describes where it works
-differently. [SQLite](databases.md#sqlite) has everything except live queries, anonymized copies, processes and CHECK
-constraints on an existing table.
+differently. [SQLite](databases.md#sqlite) has everything except live queries, anonymized copies, processes, users and
+CHECK constraints on an existing table.
 
 ## Database states
 
@@ -286,6 +287,23 @@ or blocks another one.
 - Stop query cancels the running statement and keeps the connection (`KILL QUERY`, `pg_cancel_backend`); Close ends
   the connection and rolls back its transaction (`KILL CONNECTION`, `pg_terminate_backend`). Both need a `readWrite`
   connection and are never offered for Strata's own connections.
+
+## Users
+
+Server → Users lists the accounts of a MariaDB or PostgreSQL server with the databases each may use. Rights are
+summed up as read (`SELECT`), read & write (`SELECT`, `INSERT`, `UPDATE`, `DELETE`) or full (everything on the
+database); anything else is shown as custom, and Show grants shows the exact `GRANT` lines.
+
+- Every change shows the statements first and runs them only after you confirm; deleting a user also asks for its
+  name. The connection must be `readWrite`, and Strata refuses to change the user it connects as.
+- Passwords never reach the server in plain text: MariaDB gets the native password hash
+  (`IDENTIFIED BY PASSWORD '*…'`), PostgreSQL a SCRAM-SHA-256 verifier made in Strata. The preview shows dots instead.
+  The new password is shown once after the change and is not stored.
+- On MariaDB a user is `name@host`; host `%` connects from anywhere. Setting the rights replaces the database-level
+  grants of that user on that database (`REVOKE ALL PRIVILEGES ON db.*` first).
+- On PostgreSQL a user is a role that can log in. Rights apply to every schema of the database, the tables and
+  sequences in it and the default privileges for tables created later. Deleting a role first hands the objects it
+  owns in each database to Strata's user (`REASSIGN OWNED`, `DROP OWNED`), so no table disappears with it.
 
 ## Query advisor rules
 

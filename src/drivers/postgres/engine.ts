@@ -18,6 +18,7 @@ import { createPostgresLive } from './live.js'
 import { createPostgresSlowLog } from './slow.js'
 import { serverOverview } from './overview.js'
 import { killProcess, listProcesses } from './processes.js'
+import { changeUser, listUsers } from './users.js'
 import { serverStatus, serverVariables } from './server.js'
 import { runPostgresBatch } from './query.js'
 import { searchDatabase } from './search.js'
@@ -55,6 +56,7 @@ export const createPostgresEngine = (config: ConnectionConfig): PostgresEngine =
             ignoreForeignKeys: true,
             slowQueries: true,
             processes: true,
+            users: true,
         },
         listDatabases: () => listDatabases(client),
         databaseExists: (database) => databaseExists(client, database),
@@ -123,6 +125,8 @@ export const createPostgresEngine = (config: ConnectionConfig): PostgresEngine =
         serverStatus: () => serverStatus(client),
         processes: () => listProcesses(client),
         killProcess: (id, connection) => killProcess(client, id, connection),
+        users: () => listUsers(client),
+        changeUser: (change, run) => changeUser(client, change, run),
         states,
         live,
         slowLog,
