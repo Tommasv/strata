@@ -20,7 +20,7 @@ services:
             retries: 60
 
     strata:
-        image: ${STRATA_IMAGE:-ghcr.io/tommasv/strata:0.7}
+        image: ${STRATA_IMAGE:-ghcr.io/tommasv/strata:0.8}
         environment:
             STRATA_CONNECTIONS: /etc/strata/connections.yaml
         volumes:

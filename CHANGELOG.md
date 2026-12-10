@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.0 – 2026-12-10
 
 - Changes to all rows matching the filters: after selecting the whole page, "Select all rows matching the filters"
   extends the selection beyond the page, and Set value or Delete then run one `UPDATE`/`DELETE … WHERE` built from

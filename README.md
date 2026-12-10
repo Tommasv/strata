@@ -132,7 +132,7 @@ server you already run.
 Run the published image without the demo databases and add your servers in Settings (the gear in the top bar):
 
 ```bash
-docker run -d --name strata -p 127.0.0.1:4590:80 -v strata-data:/app/data ghcr.io/tommasv/strata:0.7
+docker run -d --name strata -p 127.0.0.1:4590:80 -v strata-data:/app/data ghcr.io/tommasv/strata:0.8
 ```
 
 Strata then runs at <http://localhost:4590>. A server running on your machine is reachable from the container as
