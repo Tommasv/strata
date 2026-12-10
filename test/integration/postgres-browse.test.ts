@@ -333,6 +333,44 @@ describe('PostgreSQL browsing', () => {
         })))
     })
 
+    it('finds the smallest and largest value of a column among the filtered rows', async () => {
+        const range = async (column: string, filters: unknown[]) => post(`${base}/tables/orders/range`, {
+            column,
+            filters,
+        })
+        const filtered = await range('total', [
+            {
+                column: 'status',
+                operator: 'in',
+                value: ['paid'],
+            },
+        ])
+        const expected = (await pgQuery<{
+            low: string
+            high: string
+        }>("SELECT min(total)::text AS low, max(total)::text AS high FROM orders WHERE status = 'paid'", [],
+            database))[0]
+        const empty = await range('total', [
+            {
+                column: 'status',
+                operator: 'in',
+                value: ['nothing like this'],
+            },
+        ])
+        const unknown = await range('nope', [])
+
+        expect(filtered.statusCode).toBe(200)
+        expect(filtered.json()).toEqual({
+            min: expected.low,
+            max: expected.high,
+        })
+        expect(empty.json()).toEqual({
+            min: null,
+            max: null,
+        })
+        expect(unknown.statusCode).toBe(400)
+    })
+
     it('rejects unknown columns and reports invalid values as a bad request', async () => {
         const unknown = await post(`${base}/tables/orders/rows`, {
             filters: [

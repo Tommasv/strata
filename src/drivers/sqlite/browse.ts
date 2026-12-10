@@ -1,5 +1,5 @@
 import { InvalidRequestError } from '../errors.js'
-import { countsFrom, knownColumn, listValue, rangeValue, valueCountLimit } from '../filterValues.js'
+import { countsFrom, knownColumn, listValue, rangeFrom, rangeValue, valueCountLimit } from '../filterValues.js'
 import type {
     Column,
     Filter,
@@ -10,6 +10,7 @@ import type {
     SearchHit,
     TableStructure,
     ValueCounts,
+    ValueRange,
 } from '../types.js'
 import { normalizeRow } from '../postgres/client.js'
 import { all, type SqliteClient } from './client.js'
@@ -179,6 +180,23 @@ export const valueCounts = (
         + ` GROUP BY ${name} ORDER BY total DESC, ${name} LIMIT ${valueCountLimit + 1}`, values)
 
     return countsFrom(rows.map(normalizeRow))
+}
+
+export const valueRange = (
+    client: SqliteClient,
+    database: string,
+    structure: TableStructure,
+    column: string,
+    filters: Filter[],
+): ValueRange => {
+    const values: unknown[] = []
+    const columns = new Set(structure.columns.map((item) => item.name))
+    const name = quote(knownColumn(column, columns))
+    const where = buildWhere(filters, columns, values)
+    const rows = all<Record<string, unknown>>(client.read(database), `SELECT min(${name}) AS min, max(${name}) AS max`
+        + ` FROM ${quote(structure.table.name)}${where === '' ? '' : ` WHERE ${where}`}`, values)
+
+    return rangeFrom(rows.map(normalizeRow)[0])
 }
 
 export const referencingRows = (client: SqliteClient, database: string, structure: TableStructure, row: Row):

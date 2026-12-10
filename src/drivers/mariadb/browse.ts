@@ -1,8 +1,17 @@
 import { format, type SqlValue } from 'mysql2'
 import { qualified, quoteIdentifier } from '../../sql.js'
 import { InvalidRequestError } from '../errors.js'
-import { countsFrom, knownColumn, listValue, rangeValue, valueCountLimit } from '../filterValues.js'
-import type { Filter, Reference, Row, RowsPage, RowsRequest, TableStructure, ValueCounts } from '../types.js'
+import { countsFrom, knownColumn, listValue, rangeFrom, rangeValue, valueCountLimit } from '../filterValues.js'
+import type {
+    Filter,
+    Reference,
+    Row,
+    RowsPage,
+    RowsRequest,
+    TableStructure,
+    ValueCounts,
+    ValueRange,
+} from '../types.js'
 import { normalizeRow, select, withConnection, withTimeout, type Client } from './client.js'
 
 export { InvalidRequestError }
@@ -228,6 +237,29 @@ export const valueCounts = async (
     ))
 
     return countsFrom(rows.map(normalizeRow))
+}
+
+export const valueRange = async (
+    client: Client,
+    database: string,
+    structure: TableStructure,
+    column: string,
+    filters: Filter[],
+    timeoutSeconds: number,
+): Promise<ValueRange> => {
+    const columns = new Set(structure.columns.map((item) => item.name))
+    const name = quoteIdentifier(knownColumn(column, columns))
+    const where = buildWhere(filters, columns)
+    const sql = `SELECT MIN(${name}) AS \`min\`, MAX(${name}) AS \`max\``
+        + ` FROM ${qualified(database, structure.table.name)}`
+        + (where.sql === '' ? '' : ` WHERE ${where.sql}`)
+    const rows = await withConnection(client, (connection) => withTimeout(
+        connection,
+        timeoutSeconds,
+        () => select<Record<string, unknown>>(connection, sql, where.values),
+    ))
+
+    return rangeFrom(rows.map(normalizeRow)[0])
 }
 
 export const referencingRows = async (

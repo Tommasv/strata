@@ -1,5 +1,5 @@
 import { InvalidRequestError } from '../errors.js'
-import { countsFrom, knownColumn, listValue, rangeValue, valueCountLimit } from '../filterValues.js'
+import { countsFrom, knownColumn, listValue, rangeFrom, rangeValue, valueCountLimit } from '../filterValues.js'
 import type {
     Filter,
     Reference,
@@ -9,6 +9,7 @@ import type {
     TableStructure,
     TableSummary,
     ValueCounts,
+    ValueRange,
 } from '../types.js'
 import { dataTypes, normalizeRow, readOnly, select, type PgClient } from './client.js'
 import { resolveTable } from './introspect.js'
@@ -195,6 +196,29 @@ export const valueCounts = async (
     ))
 
     return countsFrom(rows.map(normalizeRow))
+}
+
+export const valueRange = async (
+    client: PgClient,
+    database: string,
+    structure: TableStructure,
+    column: string,
+    filters: Filter[],
+    timeoutSeconds: number,
+): Promise<ValueRange> => {
+    const placeholders = new Placeholders()
+    const columns = new Set(structure.columns.map((item) => item.name))
+    const name = quote(knownColumn(column, columns))
+    const where = buildWhere(filters, columns, placeholders)
+    const sql = `SELECT min(${name}) AS min, max(${name}) AS max FROM ${qualify(tableNameOf(structure.table))}`
+        + (where === '' ? '' : ` WHERE ${where}`)
+    const rows = await readOnly(client, database, timeoutSeconds, (connection) => select<Record<string, unknown>>(
+        connection,
+        sql,
+        placeholders.values,
+    ))
+
+    return rangeFrom(rows.map(normalizeRow)[0])
 }
 
 export const referencingRows = async (

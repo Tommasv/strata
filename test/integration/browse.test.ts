@@ -289,6 +289,44 @@ describe('browsing rows', () => {
         expect(unknown.statusCode).toBe(400)
     })
 
+    it('finds the smallest and largest value of a column among the filtered rows', async () => {
+        const range = async (column: string, filters: unknown[]) => post(`${base}/tables/orders/range`, {
+            column,
+            filters,
+        })
+        const filtered = await range('total', [
+            {
+                column: 'status',
+                operator: 'in',
+                value: ['paid'],
+            },
+        ])
+        const expected = await query<{
+            low: string
+            high: string
+        }>(`SELECT CAST(MIN(total) AS CHAR) AS low, CAST(MAX(total) AS CHAR) AS high FROM ${database}.orders
+            WHERE status = 'paid'`)
+        const empty = await range('total', [
+            {
+                column: 'status',
+                operator: 'in',
+                value: ['nothing like this'],
+            },
+        ])
+        const unknown = await range('nope', [])
+
+        expect(filtered.statusCode).toBe(200)
+        expect(filtered.json()).toEqual({
+            min: expected[0].low,
+            max: expected[0].high,
+        })
+        expect(empty.json()).toEqual({
+            min: null,
+            max: null,
+        })
+        expect(unknown.statusCode).toBe(400)
+    })
+
     it('rejects unknown columns', async () => {
         const response = await post(`${base}/tables/orders/rows`, {
             filters: [

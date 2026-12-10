@@ -1,7 +1,15 @@
 <script setup lang="ts">
 import { ArrowDown, ArrowUp, EyeOff, Search } from 'lucide-vue-next'
 import { computed, onMounted, ref, watch } from 'vue'
-import { post, type Column, type EngineKind, type Filter, type ForeignKey, type ValueCounts } from '../api'
+import {
+    post,
+    type Column,
+    type EngineKind,
+    type Filter,
+    type ForeignKey,
+    type ValueCounts,
+    type ValueRange,
+} from '../api'
 import { booleanValues } from '../fieldKind'
 import { cellFilterValue, dateRangeFilter, datePresets, presetRange, type FilterKind } from '../filters'
 import { foreignLabels, searchForeign } from '../foreignLabels'
@@ -56,6 +64,7 @@ const dateOnly = (value: string): string => props.kind === 'date' ? value.slice(
 const from = ref(dateOnly(range[0] ?? (['gt', 'gte'].includes(current?.operator ?? '') ? single : '')))
 const to = ref(dateOnly(range[1] ?? (['lt', 'lte'].includes(current?.operator ?? '') ? single : '')))
 const counts = ref<Map<string, number> | null>(null)
+const bounds = ref<ValueRange | null>(null)
 const countError = ref<string | null>(null)
 const labels = ref<Record<string, string>>({})
 const found = ref<Option[] | null>(null)
@@ -146,6 +155,32 @@ const loadCounts = async () => {
         counts.value = new Map()
     }
 }
+
+const loadBounds = async () => {
+    try {
+        bounds.value = await post<ValueRange>(`${props.root}/range`, {
+            column: props.column.name,
+            filters: props.others,
+        })
+    } catch {
+        bounds.value = null
+    }
+}
+
+const boundsText = computed(() => {
+    if (bounds.value === null) {
+        return ''
+    }
+
+    const low = cellFilterValue(bounds.value.min)
+    const high = cellFilterValue(bounds.value.max)
+
+    if (low === null || high === null) {
+        return 'no values'
+    }
+
+    return low === high ? low : `${low} – ${high}`
+})
 
 let searchTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -291,6 +326,10 @@ onMounted(() => {
     if (usesList.value) {
         void loadCounts()
     }
+
+    if (props.kind === 'number') {
+        void loadBounds()
+    }
 })
 </script>
 
@@ -379,7 +418,14 @@ onMounted(() => {
         </div>
 
         <div v-else-if="props.kind === 'number'" class="body">
-            <div class="label-row"><span>Range</span></div>
+            <div class="label-row">
+                <span>Range</span>
+                <span
+                    v-if="boundsText"
+                    class="bounds mono"
+                    title="Smallest and largest value in the rows that match the other filters"
+                >{{ boundsText }}</span>
+            </div>
             <div class="range">
                 <input
                     v-model="from"
@@ -515,6 +561,15 @@ onMounted(() => {
     color: var(--muted);
     font-size: 12px;
     font-weight: 500;
+}
+
+.bounds {
+    overflow: hidden;
+    margin-left: 12px;
+    color: var(--faint);
+    font-weight: 400;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .links {

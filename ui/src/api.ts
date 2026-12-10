@@ -283,6 +283,11 @@ export type ValueCounts = {
     more: boolean
 }
 
+export type ValueRange = {
+    min: CellValue
+    max: CellValue
+}
+
 export type RowsPage = {
     columns: string[]
     rows: Row[]

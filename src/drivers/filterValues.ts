@@ -1,5 +1,5 @@
 import { InvalidRequestError } from './errors.js'
-import type { Filter, Row, ValueCounts } from './types.js'
+import type { Filter, Row, ValueCounts, ValueRange } from './types.js'
 
 export const listValue = (filter: Filter): string[] => {
     if (filter.value === undefined || filter.value.length === 0) {
@@ -27,6 +27,11 @@ export const countsFrom = (rows: Row[]): ValueCounts => ({
         count: Number(row.total),
     })),
     more: rows.length > valueCountLimit,
+})
+
+export const rangeFrom = (row: Row | undefined): ValueRange => ({
+    min: row?.min ?? null,
+    max: row?.max ?? null,
 })
 
 export const rangeValue = (filter: Filter): [string, string] => {

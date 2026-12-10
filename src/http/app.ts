@@ -521,6 +521,26 @@ export const createApp = (options: AppOptions): {
     app.post<{
         Params: TableParams
         Body: {
+            column?: string
+            filters?: Filter[]
+        }
+    }>(
+        '/api/c/:connection/db/:database/tables/:table/range',
+        async (request) => {
+            const { client, structure } = await tableFor(request.params)
+
+            if (typeof request.body?.column !== 'string') {
+                throw new InvalidRequestError('column is required')
+            }
+
+            return client.valueRange(request.params.database, structure, request.body.column,
+                filtersFrom(request.body.filters), config.queryTimeoutSeconds)
+        },
+    )
+
+    app.post<{
+        Params: TableParams
+        Body: {
             row: Record<string, string | number | null>
         }
     }>(
