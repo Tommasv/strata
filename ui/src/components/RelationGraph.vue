@@ -3,23 +3,31 @@ import dagre from '@dagrejs/dagre'
 import { Background } from '@vue-flow/background'
 import { Handle, MarkerType, Position, useVueFlow, VueFlow, type Edge, type Node } from '@vue-flow/core'
 import '@vue-flow/core/dist/style.css'
-import { KeyRound, Link2, Maximize, Minus, Plus } from 'lucide-vue-next'
+import { MiniMap } from '@vue-flow/minimap'
+import '@vue-flow/minimap/dist/style.css'
+import { Expand, KeyRound, Link2, Maximize, Minus, Plus } from 'lucide-vue-next'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { ForeignKey, Relations } from '../api'
-import type { DiagramEdge, DiagramTable } from '../diagramExport'
+import type { DiagramEdge, DiagramGroup, DiagramGroupLink, DiagramTable } from '../diagramExport'
+import type { RelationGroup } from '../relationGroups'
 
 const props = withDefaults(defineProps<{
     tables: Relations['tables']
     keys: ForeignKey[]
     focus: string | null
+    groups?: RelationGroup[]
+    only?: string[] | null
     depth?: number
 }>(), {
+    groups: () => [],
+    only: null,
     depth: 1,
 })
 
 const emit = defineEmits<{
     open: [table: string]
     focus: [table: string]
+    group: [table: string]
 }>()
 
 type TableNode = {
@@ -38,7 +46,7 @@ type TableNode = {
 }
 
 const flowId = `relations-${Math.random().toString(36).slice(2)}`
-const { fitView, zoomIn, zoomOut, edges: flowEdges, findNode } = useVueFlow(flowId)
+const { fitView, zoomIn, zoomOut, edges: flowEdges, findNode, viewport } = useVueFlow(flowId)
 const container = ref<HTMLDivElement | null>(null)
 const hovered = ref<string | null>(null)
 const touched = ref(false)
@@ -47,6 +55,10 @@ const headerHeight = 34
 const maxColumns = 10
 const compactLimit = 24
 const nodeWidth = 230
+const compactHeight = 52
+const groupPadding = 16
+const groupHeader = 66
+const groupGap = 56
 let observer: ResizeObserver | null = null
 let resizeTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -57,7 +69,9 @@ const fit = () => fitView({
 
 const visibleTables = computed(() => {
     if (props.focus === null) {
-        return props.tables
+        const only = props.only === null ? null : new Set(props.only)
+
+        return only === null ? props.tables : props.tables.filter((table) => only.has(table.name))
     }
 
     const reached = new Set([props.focus])
@@ -112,7 +126,7 @@ const nodeData = (table: Relations['tables'][number]): TableNode => {
 }
 
 const nodeHeight = (node: TableNode) => node.compact
-    ? 52
+    ? compactHeight
     : headerHeight + node.columns.length * rowHeight + (node.hidden > 0 ? 22 : 8)
 
 type Point = {
@@ -166,16 +180,16 @@ const starLayout = (data: Map<string, TableNode>, focus: string): Map<string, Po
     return positions
 }
 
-const dagreLayout = (data: Map<string, TableNode>, keys: ForeignKey[]): Map<string, Point> => {
+const dagreLayout = (data: Map<string, TableNode>, keys: ForeignKey[], margin = 20): Map<string, Point> => {
     const layout = new dagre.graphlib.Graph({
         multigraph: true,
     })
     layout.setGraph({
         rankdir: 'LR',
         nodesep: compact.value ? 14 : 36,
-        ranksep: compact.value ? 90 : 120,
-        marginx: 20,
-        marginy: 20,
+        ranksep: compact.value ? 70 : 120,
+        marginx: margin,
+        marginy: margin,
     })
     layout.setDefaultEdgeLabel(() => ({}))
 
@@ -208,29 +222,205 @@ const dagreLayout = (data: Map<string, TableNode>, keys: ForeignKey[]): Map<stri
 }
 
 const star = computed(() => props.focus !== null && props.depth === 1 && compact.value)
-const overview = computed(() => props.focus === null && compact.value)
+const overview = computed(() => props.focus === null && props.only === null && compact.value
+    && props.groups.length > 0)
 
-const overviewLayout = (names: string[]): Map<string, Point> => {
-    const sorted = [...names].sort((a, b) => a.localeCompare(b))
-    const rows = Math.ceil(Math.sqrt(sorted.length * 2.7))
+type GroupBox = {
+    group: RelationGroup
+    x: number
+    y: number
+    width: number
+    height: number
+    positions: Map<string, Point>
+}
 
-    return new Map(sorted.map((name, index) => [
+const gridLayout = (names: string[]): Map<string, Point> => {
+    const columns = Math.max(1, Math.round(Math.sqrt(names.length * (compactHeight + 14) / (nodeWidth + 24))))
+    const rows = Math.ceil(names.length / columns)
+
+    return new Map(names.map((name, index) => [
         name,
         {
-            x: Math.floor(index / rows) * (nodeWidth + 40),
-            y: (index % rows) * (52 + 14),
+            x: Math.floor(index / rows) * (nodeWidth + 24),
+            y: (index % rows) * (compactHeight + 14),
         },
     ]))
+}
+
+const groupBox = (group: RelationGroup, data: Map<string, TableNode>, keys: ForeignKey[]): GroupBox => {
+    const members = new Map(group.tables.map((name) => [name, data.get(name) as TableNode]))
+    const inner = group.linked
+        ? dagreLayout(members, keys.filter((key) => members.has(key.table) && members.has(key.referencedTable)), 0)
+        : gridLayout(group.tables)
+    const left = Math.min(...[...inner.values()].map((point) => point.x))
+    const top = Math.min(...[...inner.values()].map((point) => point.y))
+    const positions = new Map([...inner.entries()].map(([name, point]) => [
+        name,
+        {
+            x: point.x - left + groupPadding,
+            y: point.y - top + groupHeader,
+        },
+    ]))
+    const right = Math.max(...[...positions.values()].map((point) => point.x + nodeWidth))
+    const bottom = Math.max(...[...positions.values()].map((point) => point.y + compactHeight))
+
+    return {
+        group,
+        x: 0,
+        y: 0,
+        width: Math.max(right + groupPadding, nodeWidth + groupPadding * 2),
+        height: bottom + groupPadding,
+        positions,
+    }
+}
+
+const packGroups = (boxes: GroupBox[]): GroupBox[] => {
+    const area = boxes.reduce((total, box) => total + (box.width + groupGap) * (box.height + groupGap), 0)
+    const rowWidth = Math.max(...boxes.map((box) => box.width), Math.sqrt(area) * 1.6)
+    let x = 0
+    let y = 0
+    let rowHeight = 0
+
+    for (const box of boxes) {
+        if (x > 0 && x + box.width > rowWidth) {
+            x = 0
+            y += rowHeight + groupGap
+            rowHeight = 0
+        }
+
+        box.x = x
+        box.y = y
+        x += box.width + groupGap
+        rowHeight = Math.max(rowHeight, box.height)
+    }
+
+    return boxes
+}
+
+const groupOf = computed(() => new Map(props.groups.flatMap((group) => group.tables.map((name) => [name, group]))))
+
+const groupNodeId = (group: RelationGroup) => `group:${group.id}`
+
+const sides = (from: GroupBox, to: GroupBox): [string, string] => {
+    const dx = (to.x + to.width / 2) - (from.x + from.width / 2)
+    const dy = (to.y + to.height / 2) - (from.y + from.height / 2)
+
+    if (Math.abs(dy) > Math.abs(dx) * 1.5) {
+        return dy > 0 ? ['bottom', 'top'] : ['top', 'bottom']
+    }
+
+    return dx > 0 ? ['right', 'left'] : ['left', 'right']
+}
+
+const overviewGraph = (data: Map<string, TableNode>, keys: ForeignKey[]) => {
+    const present = props.groups
+        .map((group) => ({
+            ...group,
+            tables: group.tables.filter((name) => data.has(name)),
+        }))
+        .filter((group) => group.tables.length > 0)
+    const boxes = packGroups(present.map((group) => groupBox(group, data, keys)))
+    const boxById = new Map(boxes.map((box) => [box.group.id, box]))
+    const nodes: Node[] = []
+
+    for (const box of boxes) {
+        nodes.push({
+            id: groupNodeId(box.group),
+            type: 'cluster',
+            position: {
+                x: box.x,
+                y: box.y,
+            },
+            data: {
+                id: box.group.id,
+                label: box.group.label,
+                count: box.group.tables.length,
+                linked: box.group.linked,
+            },
+            style: {
+                width: `${box.width}px`,
+                height: `${box.height}px`,
+            },
+        })
+    }
+
+    for (const box of boxes) {
+        for (const [name, position] of box.positions) {
+            nodes.push({
+                id: name,
+                type: 'table',
+                position,
+                parentNode: groupNodeId(box.group),
+                extent: 'parent',
+                data: data.get(name),
+            })
+        }
+    }
+
+    const links = new Map<string, {
+        from: GroupBox
+        to: GroupBox
+        count: number
+    }>()
+
+    for (const key of keys) {
+        const from = groupOf.value.get(key.table)
+        const to = groupOf.value.get(key.referencedTable)
+
+        if (from === undefined || to === undefined || from.id === to.id) {
+            continue
+        }
+
+        const [first, second] = [from.id, to.id].sort()
+        const id = `${first}|${second}`
+        const link = links.get(id) ?? {
+            from: boxById.get(first) as GroupBox,
+            to: boxById.get(second) as GroupBox,
+            count: 0,
+        }
+        link.count += 1
+        links.set(id, link)
+    }
+
+    const groupEdges: Edge[] = [...links.entries()].map(([id, link]) => {
+        const [out, into] = sides(link.from, link.to)
+
+        return {
+            id: `groups:${id}`,
+            source: groupNodeId(link.from.group),
+            sourceHandle: `${out}:out`,
+            target: groupNodeId(link.to.group),
+            targetHandle: `${into}:in`,
+            type: 'default',
+            label: String(link.count),
+            labelBgPadding: [6, 3] as [number, number],
+            labelBgBorderRadius: 8,
+            class: 'group-edge',
+            style: {
+                strokeWidth: Math.min(1.5 + Math.log2(link.count), 5),
+            },
+            data: {
+                base: 'group-edge',
+                count: link.count,
+            },
+        }
+    })
+
+    return {
+        nodes,
+        groupEdges,
+    }
 }
 
 const graph = computed(() => {
     const data = new Map(visibleTables.value.map((table) => [table.name, nodeData(table)]))
     const visibleKeys = props.keys.filter((key) => data.has(key.table) && data.has(key.referencedTable))
         .filter((key) => ! star.value || key.table === props.focus || key.referencedTable === props.focus)
+    const grouped = overview.value ? overviewGraph(data, visibleKeys) : null
     const positions = star.value
         ? starLayout(data, props.focus as string)
-        : overview.value ? overviewLayout([...data.keys()]) : dagreLayout(data, visibleKeys)
-    const nodes: Node[] = [...data.entries()].map(([name, node]) => ({
+        : grouped === null ? dagreLayout(data, visibleKeys) : new Map<string, Point>()
+    const nodes: Node[] = grouped?.nodes ?? [...data.entries()].map(([name, node]) => ({
         id: name,
         type: 'table',
         position: positions.get(name) as Point,
@@ -241,7 +431,9 @@ const graph = computed(() => {
         : `${column}:${side}`
     const edges: Edge[] = visibleKeys.map((key) => {
         const color = key.inferred ? 'var(--muted)' : 'var(--accent)'
-        const base = key.inferred ? 'relation-edge inferred' : 'relation-edge'
+        const cross = grouped !== null
+            && groupOf.value.get(key.table)?.id !== groupOf.value.get(key.referencedTable)?.id
+        const base = `relation-edge${key.inferred ? ' inferred' : ''}${cross ? ' cross' : ''}`
 
         return {
             id: `${key.table}.${key.name}`,
@@ -272,7 +464,7 @@ const graph = computed(() => {
 
     return {
         nodes,
-        edges,
+        edges: [...grouped?.groupEdges ?? [], ...edges],
     }
 })
 
@@ -307,15 +499,79 @@ watch(hovered, (name) => {
     }
 })
 
+const clusterSides = [
+    {
+        side: 'top',
+        position: Position.Top,
+    },
+    {
+        side: 'right',
+        position: Position.Right,
+    },
+    {
+        side: 'bottom',
+        position: Position.Bottom,
+    },
+    {
+        side: 'left',
+        position: Position.Left,
+    },
+]
+
+const labelScale = computed(() => Math.min(1.8, Math.max(1, 0.5 / viewport.value.zoom)))
+
+const zoom = (direction: 'in' | 'out') => {
+    touched.value = true
+    void (direction === 'in' ? zoomIn() : zoomOut())
+}
+
+const minimapClass = (node: Node) => node.type === 'cluster' ? 'minimap-cluster' : 'minimap-table'
+
 const handleColumn = (handle: string | null | undefined): string => (handle ?? '').replace(/:(in|out)$/, '')
+
+const absolute = (node: Node): Point => {
+    const live = findNode(node.id)
+
+    if (live !== undefined) {
+        return live.computedPosition
+    }
+
+    const parent = graph.value.nodes.find((item) => item.id === node.parentNode)
+
+    return {
+        x: node.position.x + (parent?.position.x ?? 0),
+        y: node.position.y + (parent?.position.y ?? 0),
+    }
+}
 
 const diagram = (): {
     tables: DiagramTable[]
     edges: DiagramEdge[]
+    groups: DiagramGroup[]
+    groupLinks: DiagramGroupLink[]
 } => ({
-    tables: graph.value.nodes.map((node) => {
+    groups: graph.value.nodes.filter((node) => node.type === 'cluster').map((node) => {
+        const position = absolute(node)
+        const style = node.style as Record<string, string>
+
+        return {
+            id: node.id,
+            label: String(node.data.label),
+            count: Number(node.data.count),
+            x: position.x,
+            y: position.y,
+            width: Number.parseFloat(style.width),
+            height: Number.parseFloat(style.height),
+        }
+    }),
+    groupLinks: graph.value.edges.filter((edge) => edge.data?.base === 'group-edge').map((edge) => ({
+        from: edge.source,
+        to: edge.target,
+        count: Number(edge.data?.count),
+    })),
+    tables: graph.value.nodes.filter((node) => node.type === 'table').map((node) => {
         const data = node.data as TableNode
-        const position = findNode(node.id)?.position ?? node.position
+        const position = absolute(node)
 
         return {
             name: data.name,
@@ -331,7 +587,11 @@ const diagram = (): {
             incoming: data.incoming,
         }
     }),
-    edges: graph.value.edges.map((edge) => ({
+    edges: graph.value.edges.filter((edge) => {
+        const base = String(edge.data?.base ?? '')
+
+        return base.startsWith('relation-edge') && ! base.includes('cross')
+    }).map((edge) => ({
         from: edge.source,
         fromColumn: handleColumn(edge.sourceHandle),
         to: edge.target,
@@ -376,7 +636,12 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-    <div ref="container" class="relation-graph-wrap" :class="{ star, overview }">
+    <div
+        ref="container"
+        class="relation-graph-wrap"
+        :class="{ star, overview, mapped: compact }"
+        :style="{ '--label-scale': labelScale }"
+    >
         <VueFlow
             :id="flowId"
             :nodes="graph.nodes"
@@ -392,6 +657,52 @@ onBeforeUnmount(() => {
             @node-drag-start="touched = true"
         >
             <Background pattern-color="var(--canvas-dot)" :gap="18" />
+            <MiniMap
+                v-if="compact && touched"
+                position="bottom-left"
+                pannable
+                zoomable
+                :node-class-name="minimapClass"
+                :width="180"
+                :height="120"
+                :node-border-radius="6"
+                :mask-stroke-width="0"
+                aria-label="Overview of the diagram"
+                class="minimap"
+            />
+            <template #node-cluster="{ data }">
+                <div class="cluster" :class="{ unlinked: ! data.linked }">
+                    <template v-for="item in clusterSides" :key="item.side">
+                        <Handle
+                            :id="`${item.side}:in`"
+                            type="target"
+                            :position="item.position"
+                            class="handle"
+                        />
+                        <Handle
+                            :id="`${item.side}:out`"
+                            type="source"
+                            :position="item.position"
+                            class="handle"
+                        />
+                    </template>
+                    <div class="cluster-head">
+                        <div class="cluster-title">
+                            <span class="cluster-name" :title="data.label">{{ data.label }}</span>
+                            <span class="cluster-count">
+                                {{ data.count }} {{ data.count === 1 ? 'table' : 'tables' }}
+                            </span>
+                        </div>
+                        <button
+                            class="cluster-open"
+                            title="Show only this group, with columns"
+                            @click.stop="emit('group', data.id)"
+                        >
+                            <Expand class="icon-xs" />Open group
+                        </button>
+                    </div>
+                </div>
+            </template>
             <template #node-table="{ data }">
                 <div
                     class="table-node"
@@ -461,8 +772,8 @@ onBeforeUnmount(() => {
             </template>
         </VueFlow>
         <div class="controls">
-            <button class="btn ghost icon-only" title="Zoom in" @click="zoomIn()"><Plus class="icon-sm" /></button>
-            <button class="btn ghost icon-only" title="Zoom out" @click="zoomOut()"><Minus class="icon-sm" /></button>
+            <button class="btn ghost icon-only" title="Zoom in" @click="zoom('in')"><Plus class="icon-sm" /></button>
+            <button class="btn ghost icon-only" title="Zoom out" @click="zoom('out')"><Minus class="icon-sm" /></button>
             <button class="btn ghost icon-only" title="Fit to screen" @click="refit">
                 <Maximize class="icon-sm" />
             </button>
@@ -495,6 +806,103 @@ onBeforeUnmount(() => {
     border-radius: 9px;
     background: var(--surface);
     box-shadow: var(--shadow);
+}
+
+.mapped .controls {
+    bottom: 12px;
+}
+
+.cluster {
+    width: 100%;
+    height: 100%;
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    background: color-mix(in srgb, var(--surface-2) 70%, transparent);
+}
+
+.cluster.unlinked {
+    border-style: dashed;
+    background: transparent;
+}
+
+.cluster-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 66px;
+    padding: 0 12px 0 16px;
+}
+
+.cluster-title {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.cluster-name {
+    overflow: hidden;
+    color: var(--text);
+    font-size: calc(20px * var(--label-scale, 1));
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.cluster-count {
+    color: var(--muted);
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+}
+
+.cluster-open {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 10px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--surface);
+    color: var(--accent-text);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.cluster-open:hover {
+    border-color: var(--accent);
+}
+
+.icon-xs {
+    width: 12px;
+    height: 12px;
+}
+
+.minimap {
+    overflow: hidden;
+    margin: 12px;
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    background: var(--surface);
+    box-shadow: var(--shadow);
+}
+
+.minimap :deep(.minimap-cluster) {
+    fill: var(--surface-2);
+    stroke: var(--border-strong);
+    stroke-width: 6;
+}
+
+.minimap :deep(.minimap-table) {
+    fill: var(--accent);
+    fill-opacity: 0.55;
+}
+
+.minimap :deep(.vue-flow__minimap-mask) {
+    fill: var(--minimap-mask);
 }
 
 .table-node {
@@ -660,8 +1068,29 @@ onBeforeUnmount(() => {
     opacity: 0.35;
 }
 
-.overview .relation-graph :deep(.relation-edge:not(.active)) {
+.overview .relation-graph :deep(.relation-edge.cross:not(.active)) {
     opacity: 0;
+}
+
+.relation-graph :deep(.group-edge path.vue-flow__edge-path) {
+    stroke: var(--muted);
+    stroke-opacity: 0.55;
+    transition: opacity 0.12s;
+}
+
+.relation-graph :deep(.group-edge.faded) {
+    opacity: 0.15;
+}
+
+.relation-graph :deep(.group-edge .vue-flow__edge-textbg) {
+    fill: var(--surface);
+    stroke: var(--border);
+}
+
+.relation-graph :deep(.group-edge .vue-flow__edge-text) {
+    fill: var(--text-2);
+    font-size: 11px;
+    font-weight: 600;
 }
 
 .relation-graph :deep(.relation-edge.active) {

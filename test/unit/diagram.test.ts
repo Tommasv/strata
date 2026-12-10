@@ -61,4 +61,51 @@ describe('relations diagram export', () => {
         expect(svg).toContain('M 230 67 C 314 67, 314 45, 398 45')
         expect(svg.match(/marker-end/g)).toHaveLength(1)
     })
+
+    it('draws groups behind their tables and a counted line between groups', () => {
+        const small = (name: string, x: number, y: number): DiagramTable => ({
+            ...table(name, x, []),
+            y,
+            height: 52,
+            compact: true,
+            hidden: 4,
+        })
+        const svg = diagramSvg('big', [small('orders', 16, 44), small('posts', 316, 44)], [], [
+            {
+                id: 'group:orders',
+                label: 'orders & co',
+                count: 1,
+                x: 0,
+                y: 0,
+                width: 262,
+                height: 112,
+            },
+            {
+                id: 'group:posts',
+                label: 'blog_*',
+                count: 1,
+                x: 300,
+                y: 0,
+                width: 262,
+                height: 112,
+            },
+        ], [
+            {
+                from: 'group:orders',
+                to: 'group:posts',
+                count: 7,
+            },
+            {
+                from: 'group:orders',
+                to: 'group:gone',
+                count: 1,
+            },
+        ])
+
+        expect(svg).toContain('>orders &amp; co</text>')
+        expect(svg).toContain('>1 table</text>')
+        expect(svg).toContain('M 262 56 C 302 56, 260 56, 300 56')
+        expect(svg).toContain('>7</text>')
+        expect(svg.indexOf('blog_*')).toBeLessThan(svg.indexOf('>posts</text>'))
+    })
 })

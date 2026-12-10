@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { Download, Network, Search } from 'lucide-vue-next'
-import { computed, onMounted, ref, watch } from 'vue'
+import { Boxes, Download, Network, Search } from 'lucide-vue-next'
+import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { base, get, type Relations } from '../api'
 import RelationGraph from '../components/RelationGraph.vue'
 import { diagramSvg } from '../diagramExport'
 import { download, svgToPng } from '../diagramImage'
+import { groupTables } from '../relationGroups'
 
 const route = useRoute()
 const router = useRouter()
@@ -16,7 +17,7 @@ const showInferred = ref(true)
 const depth = ref(1)
 const query = ref('')
 const error = ref<string | null>(null)
-const overviewLimit = 40
+const overviewLimit = 24
 const graphView = ref<InstanceType<typeof RelationGraph> | null>(null)
 const exporting = ref(false)
 
@@ -51,17 +52,40 @@ const tableList = computed(() => {
         .sort((a, b) => b.degree - a.degree || a.name.localeCompare(b.name))
 })
 
+const groups = computed(() => groupTables((relations.value?.tables ?? []).map((table) => table.name), keys.value))
+
+const groupList = computed(() => {
+    const needle = query.value.trim().toLowerCase()
+
+    return groups.value.filter((group) => needle === '' || group.label.toLowerCase().includes(needle)
+        || group.tables.some((name) => name.toLowerCase().includes(needle)))
+})
+
 const focus = computed(() => typeof route.query.table === 'string' ? route.query.table : null)
 const large = computed(() => (relations.value?.tables.length ?? 0) > overviewLimit)
 
+const activeGroup = computed(() => {
+    const member = route.query.group
+
+    if (focus.value !== null || typeof member !== 'string') {
+        return null
+    }
+
+    return groups.value.find((group) => group.tables.includes(member)) ?? null
+})
+
 const setFocus = (table: string | null) => router.replace({
     query: table === null
-        ? {
-            all: '1',
-        }
+        ? {}
         : {
             table,
         },
+})
+
+const setGroup = (table: string) => router.replace({
+    query: {
+        group: table,
+    },
 })
 
 const exportDiagram = async (format: 'svg' | 'png') => {
@@ -75,9 +99,11 @@ const exportDiagram = async (format: 'svg' | 'png') => {
     error.value = null
 
     try {
-        const title = `${database} · ${focus.value === null ? 'all tables' : focus.value}`
-        const svg = diagramSvg(title, current.tables, current.edges)
-        const name = `${database}-relations${focus.value === null ? '' : `-${focus.value}`}.${format}`
+        const subject = focus.value ?? activeGroup.value?.label ?? null
+        const title = `${database} · ${subject ?? 'all tables'}`
+        const svg = diagramSvg(title, current.tables, current.edges, current.groups, current.groupLinks)
+        const slug = subject === null ? '' : `-${subject.replace(/[^\w.-]+/g, '')}`
+        const name = `${database}-relations${slug}.${format}`
         download(format === 'svg' ? new Blob([svg], {
             type: 'image/svg+xml',
         }) : await svgToPng(svg), name)
@@ -89,16 +115,6 @@ const exportDiagram = async (format: 'svg' | 'png') => {
 }
 
 const open = (table: string) => router.push(`/c/${connection}/db/${database}/t/${table}`)
-
-watch(relations, (loaded) => {
-    if (loaded !== null && focus.value === null && route.query.all === undefined && large.value) {
-        const top = tableList.value[0]
-
-        if (top !== undefined) {
-            void setFocus(top.name)
-        }
-    }
-})
 
 onMounted(async () => {
     try {
@@ -144,12 +160,28 @@ onMounted(async () => {
                     <div class="picker-list">
                         <button
                             class="picker-item overview"
-                            :class="{ active: focus === null }"
+                            :class="{ active: focus === null && activeGroup === null }"
                             @click="setFocus(null)"
                         >
                             <span class="picker-name">All tables</span>
                             <span class="picker-count">{{ relations?.tables.length ?? 0 }}</span>
                         </button>
+                        <template v-if="large && groupList.length > 0">
+                            <p class="picker-title">Groups</p>
+                            <button
+                                v-for="group in groupList"
+                                :key="`group:${group.id}`"
+                                class="picker-item group-item"
+                                :class="{ active: activeGroup?.id === group.id }"
+                                :title="group.tables.join(', ')"
+                                @click="setGroup(group.id)"
+                            >
+                                <Boxes class="icon-xs faint" />
+                                <span class="picker-name">{{ group.label }}</span>
+                                <span class="picker-count">{{ group.tables.length }}</span>
+                            </button>
+                            <p class="picker-title">Tables</p>
+                        </template>
                         <button
                             v-for="table in tableList"
                             :key="table.name"
@@ -167,13 +199,16 @@ onMounted(async () => {
                     <RelationGraph
                         v-if="relations"
                         ref="graphView"
-                        :key="`${focus}:${showInferred}:${depth}`"
+                        :key="`${focus}:${activeGroup?.id}:${showInferred}:${depth}`"
                         :tables="relations.tables"
                         :keys="keys"
                         :focus="focus"
+                        :groups="groups"
+                        :only="activeGroup?.tables ?? null"
                         :depth="depth"
                         @open="open"
                         @focus="setFocus"
+                        @group="setGroup"
                     />
                 </div>
             </div>
@@ -182,8 +217,9 @@ onMounted(async () => {
                 <span><span class="line dashed" />inferred from the column name</span>
                 <span>arrow points to the referenced table</span>
                 <span class="spacer" />
-                <span v-if="focus === null && large" class="faint">
-                    Tables in alphabetical order · hover one to see its relations · Focus for a detailed view
+                <span v-if="focus === null && activeGroup === null && large" class="faint">
+                    Tables grouped by their relations · the number on a line counts keys between groups ·
+                    hover a table to see all its relations
                 </span>
                 <span v-else class="faint">
                     Hover to highlight · Focus to center a table · double-click to browse it
@@ -303,6 +339,25 @@ onMounted(async () => {
     font-variant-numeric: tabular-nums;
 }
 
+.picker-title {
+    margin: 10px 10px 4px;
+    color: var(--faint);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+}
+
+.group-item .picker-name {
+    font-weight: 600;
+}
+
+.icon-xs {
+    width: 13px;
+    height: 13px;
+    flex-shrink: 0;
+}
+
 .picker-empty {
     padding: 8px 10px;
 }
@@ -404,6 +459,10 @@ onMounted(async () => {
 
     .picker-item.overview {
         margin-bottom: 0;
+    }
+
+    .picker-title {
+        display: none;
     }
 
     .picker-item.active {

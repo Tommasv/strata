@@ -26,6 +26,22 @@ export type DiagramEdge = {
     inferred: boolean
 }
 
+export type DiagramGroup = {
+    id: string
+    label: string
+    count: number
+    x: number
+    y: number
+    width: number
+    height: number
+}
+
+export type DiagramGroupLink = {
+    from: string
+    to: string
+    count: number
+}
+
 const palette = {
     background: '#ffffff',
     surface: '#ffffff',
@@ -40,6 +56,8 @@ const palette = {
     accentText: '#4747c2',
     key: '#d97706',
     inferred: '#71717a',
+    group: '#f6f6f8',
+    groupLink: '#a1a1aa',
 }
 
 const sans = 'Inter, -apple-system, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif'
@@ -152,12 +170,66 @@ const tableShape = (table: DiagramTable): string => {
     return parts.join('')
 }
 
-export const diagramSvg = (title: string, tables: DiagramTable[], edges: DiagramEdge[]): string => {
+const groupShape = (group: DiagramGroup): string => [
+    `<rect x="${group.x}" y="${group.y}" width="${group.width}" height="${group.height}" rx="14" `
+        + `fill="${palette.group}" stroke="${palette.divider}"/>`,
+    `<text x="${group.x + 16}" y="${group.y + 32}" font-family="${escape(sans)}" font-size="20" `
+        + `font-weight="700" fill="${palette.text}">${escape(clip(group.label, 32))}</text>`,
+    `<text x="${group.x + 16}" y="${group.y + 52}" font-family="${escape(sans)}" font-size="13" `
+        + `fill="${palette.inferred}">${group.count} ${group.count === 1 ? 'table' : 'tables'}</text>`,
+].join('')
+
+const groupLinkShape = (link: DiagramGroupLink, groups: Map<string, DiagramGroup>): string => {
+    const from = groups.get(link.from)
+    const to = groups.get(link.to)
+
+    if (from === undefined || to === undefined) {
+        return ''
+    }
+
+    const center = (group: DiagramGroup) => [group.x + group.width / 2, group.y + group.height / 2]
+    const [fromX, fromY] = center(from)
+    const [toX, toY] = center(to)
+    const vertical = Math.abs(toY - fromY) > Math.abs(toX - fromX) * 1.5
+    const start = vertical
+        ? [fromX, toY > fromY ? from.y + from.height : from.y]
+        : [toX > fromX ? from.x + from.width : from.x, fromY]
+    const end = vertical
+        ? [toX, toY > fromY ? to.y : to.y + to.height]
+        : [toX > fromX ? to.x : to.x + to.width, toY]
+    const bend = Math.max(40, vertical ? Math.abs(end[1] - start[1]) / 2 : Math.abs(end[0] - start[0]) / 2)
+    const control = vertical
+        ? `${start[0]} ${start[1] + Math.sign(end[1] - start[1]) * bend}, `
+            + `${end[0]} ${end[1] - Math.sign(end[1] - start[1]) * bend}`
+        : `${start[0] + Math.sign(end[0] - start[0]) * bend} ${start[1]}, `
+            + `${end[0] - Math.sign(end[0] - start[0]) * bend} ${end[1]}`
+    const middleX = (start[0] + end[0]) / 2
+    const middleY = (start[1] + end[1]) / 2
+    const label = String(link.count)
+    const labelWidth = 12 + label.length * 7
+
+    return `<path d="M ${start[0]} ${start[1]} C ${control}, ${end[0]} ${end[1]}" fill="none" `
+        + `stroke="${palette.groupLink}" stroke-width="${Math.min(1.5 + Math.log2(link.count), 5)}"/>`
+        + `<rect x="${middleX - labelWidth / 2}" y="${middleY - 9}" width="${labelWidth}" height="18" rx="9" `
+        + `fill="${palette.surface}" stroke="${palette.divider}"/>`
+        + `<text x="${middleX}" y="${middleY + 4}" text-anchor="middle" font-family="${escape(sans)}" `
+        + `font-size="11" font-weight="600" fill="${palette.text2}">${label}</text>`
+}
+
+export const diagramSvg = (
+    title: string,
+    tables: DiagramTable[],
+    edges: DiagramEdge[],
+    groups: DiagramGroup[] = [],
+    groupLinks: DiagramGroupLink[] = [],
+): string => {
     const byName = new Map(tables.map((table) => [table.name, table]))
-    const left = Math.min(...tables.map((table) => table.x)) - margin
-    const top = Math.min(...tables.map((table) => table.y)) - margin - 28
-    const right = Math.max(...tables.map((table) => table.x + table.width)) + margin + 30
-    const bottom = Math.max(...tables.map((table) => table.y + table.height)) + margin
+    const groupById = new Map(groups.map((group) => [group.id, group]))
+    const boxes = [...tables, ...groups]
+    const left = Math.min(...boxes.map((box) => box.x)) - margin
+    const top = Math.min(...boxes.map((box) => box.y)) - margin - 28
+    const right = Math.max(...boxes.map((box) => box.x + box.width)) + margin + 30
+    const bottom = Math.max(...boxes.map((box) => box.y + box.height)) + margin
     const width = Math.ceil(right - left)
     const height = Math.ceil(bottom - top)
     const lines = edges.map((edge) => {
@@ -182,6 +254,8 @@ export const diagramSvg = (title: string, tables: DiagramTable[], edges: Diagram
         `<rect x="${left}" y="${top}" width="${width}" height="${height}" fill="${palette.background}"/>`,
         `<text x="${left + margin}" y="${top + margin}" font-family="${escape(sans)}" font-size="14" `
             + `font-weight="650" fill="${palette.text}">${escape(title)}</text>`,
+        ...groups.map(groupShape),
+        ...groupLinks.map((link) => groupLinkShape(link, groupById)),
         ...lines,
         ...tables.map(tableShape),
         '</svg>',

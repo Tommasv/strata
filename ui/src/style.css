@@ -27,6 +27,7 @@
     --success-soft: #e6f6ee;
     --success-text: #18794e;
     --canvas-dot: #dcdce1;
+    --minimap-mask: rgb(240 240 243 / 0.7);
     --code-tag: #c2185b;
     --code-attr: #6d4fc2;
     --code-string: #18794e;
@@ -87,6 +88,7 @@
     --success-soft: #0f2e1f;
     --success-text: #4cc38a;
     --canvas-dot: #26262c;
+    --minimap-mask: rgb(10 10 12 / 0.65);
     --code-tag: #ff79b0;
     --code-attr: #b9a5ff;
     --code-string: #6ee7a8;

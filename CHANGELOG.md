@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Relations of large schemas (over 24 tables): tables are grouped by their foreign keys, each group named by its
+  common prefix or main table, with the arrows inside a group, the number of keys between groups, a minimap and a
+  list of groups to open one with its columns. The SVG and PNG download includes the groups.
+
 ## 0.9.0 – 2026-12-10
 
 - The number range in the column menu shows the smallest and largest value of the rows that match the other
